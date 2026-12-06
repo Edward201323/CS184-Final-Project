@@ -1,35 +1,104 @@
 # streamer
 
-Sends the SO-101 leader arm's joint angles to the simulator over a local UDP
-socket, saves sessions to a file, and replays saved sessions with their
-original timing so the simulator can run without the arm.
+Records the SO-101 leader arm as it is moved by hand, sends its joint angles to
+the simulator over a local UDP socket, and plays recordings back: into the
+socket, so the simulator can run without the arm, or on the real arm.
 
-Reading the arm is read-only: no torque, no writes to the servos. Only one
-program can use the arm's serial port, so stop `watch_positions.py` first.
+The scripts are in this folder and every recording is saved in its
+`recordings/` subfolder. Run the commands below from the project folder.
 
-## Run
+Only one program can use the arm's serial port at a time, so stop
+`watch_positions.py` and any other script here before starting another.
+
+## Record
+
+```sh
+streamer/record.py          # saves streamer/recordings/<date>-<time>.txt
+streamer/record.py wave     # saves streamer/recordings/wave.txt
+```
+
+Move the arm, then press Ctrl-C to stop and save. Read-only: no torque, no
+writes to the servos. Start with the arm folded in its rest position, and fold
+it back before stopping if the recording will be played on the arm: playback
+then ends at rest by itself.
+
+## Play a recording on the real arm
+
+```sh
+streamer/play_on_arm.py                  # the newest recording
+streamer/play_on_arm.py wave             # streamer/recordings/wave.txt
+streamer/play_on_arm.py wave --speed 0.5 # half speed
+```
+
+This one drives the servos. Start with the arm folded in its rest position,
+nothing in its way, and your hands off; it refuses to start from anywhere else,
+because rest is the only place it can safely let go. It then:
+
+1. moves slowly to the pose the recording starts in (asking first if that is
+   more than 15 degrees away),
+2. plays the recording, with every joint capped at 120 degrees per second,
+3. goes back to rest by retracing the path it took, slowing down as it arrives,
+4. switches torque off only once it is back at rest, so the arm never drops.
+
+| To | Do |
+| --- | --- |
+| Stop early and go back to rest | Press Ctrl-C once |
+| Let go of the arm at once, wherever it is | Press Ctrl-C twice. The arm drops; use it if something is being squeezed |
+
+It also heads back to rest by itself if a joint falls 15 degrees behind where
+it was sent for a quarter of a second, which means something is in its way.
+
+If the servos stop answering, it stops sending them anything and waits up to
+two seconds. If they come back still holding the arm, it carries on back to
+rest. If they come back with torque off, they restarted, which is what a dip
+in the supply voltage does, and it says so. At the end it prints the supply
+voltage before starting and the lowest reading during the move, and switches
+torque off one servo at a time, naming any servo that did not confirm.
+
+`test_play_on_arm.py` runs all of this against a simulated arm, with no
+hardware: `python streamer/test_play_on_arm.py`.
+
+## Stream to the simulator
 
 From the project folder:
 
 ```sh
-python streamer/stream_angles.py live                    # arm -> socket, Ctrl-C to stop
-python streamer/stream_angles.py live --record           # also save to streamer/sessions/<date>-<time>.txt
-python streamer/stream_angles.py live --record streamer/sessions/demo.txt   # ... or to a file you name
-python streamer/stream_angles.py replay streamer/sessions/FILE.txt          # saved session -> socket
-python streamer/stream_angles.py replay streamer/sessions/FILE.txt --loop   # repeat until Ctrl-C
-python streamer/stream_angles.py listen                  # print what arrives, once a second
+streamer/stream_angles.py live                               # arm -> socket, Ctrl-C to stop
+streamer/stream_angles.py replay streamer/recordings/wave.txt  # recording -> socket, original timing
+streamer/stream_angles.py replay streamer/recordings/wave.txt --loop
+streamer/stream_angles.py listen                             # print what arrives, once a second
 ```
 
-`live` samples at 120 Hz by default (`--hz N` to change). `replay --speed 2`
-plays twice as fast. `--udp-port N`, placed before the mode, changes the port
-for any of them.
+`live` samples at 120 Hz by default (`--hz N` to change) and is read-only.
+`record.py` is `live` plus saving to a file, so the simulator can watch a
+recording being made. `replay --speed 2` plays twice as fast. `--udp-port N`,
+placed before the mode, changes the port for any of them.
 
 `listen` stands in for the simulator: run it in a second terminal to see the
 sample rate, lost samples, latency and the current pose. It and the simulator
 cannot both listen on the same port.
 
-`replay` and `listen` need only Python; `live` needs LeRobot and the saved
-calibration.
+`replay` and `listen` need only Python; everything that touches the arm needs
+LeRobot and the saved calibration.
+
+## Rest position
+
+The arm folded down, as read from the arm on 2026-12-05 at 21:25 under the
+calibration saved at 18:35 that day. It is the known pose for checking that
+the simulator matches the real arm.
+
+| Joint | Encoder ticks | Streamed value |
+| --- | ---: | ---: |
+| shoulder_pan | 2079 | +1.6° |
+| shoulder_lift | 870 | -94.2° |
+| elbow_flex | 3034 | +96.7° |
+| wrist_flex | 2857 | +78.7° |
+| wrist_roll | 3030 | +86.4° |
+| gripper | 2221 | 13% |
+
+Shoulder lift and elbow rest against their end stops, so they read the same
+every time. The other four are not held by anything and can differ by a few
+degrees from one day to the next. `play_on_arm.py` only checks the first two.
 
 ## Socket format
 

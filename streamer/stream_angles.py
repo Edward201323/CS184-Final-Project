@@ -3,7 +3,7 @@
 
     python stream_angles.py live                  # arm -> socket
     python stream_angles.py live --record         # ... and save the session
-    python stream_angles.py replay sessions/X.txt # saved session -> socket, original timing
+    python stream_angles.py replay recordings/X.txt  # saved session -> socket, original timing
     python stream_angles.py listen                # print what arrives on the socket
 
 One sample is one UDP datagram of plain text, eight space-separated fields:
@@ -33,7 +33,7 @@ JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 CALIBRATION = (
     pathlib.Path.home() / ".cache/huggingface/lerobot/calibration/teleoperators/so_leader/my_leader_arm.json"
 )
-SESSIONS = pathlib.Path(__file__).resolve().parent / "sessions"
+RECORDINGS = pathlib.Path(__file__).resolve().parent / "recordings"
 READ_RETRIES = 1
 STATUS_PERIOD = 0.5  # seconds between status-line updates
 
@@ -80,8 +80,12 @@ def find_port() -> str:
     sys.exit("Several serial ports found, pick one with --port:\n  " + "\n  ".join(ports))
 
 
-def open_bus(port: str):
-    """Connect to the arm without the handshake or configure step, so nothing is written to it."""
+def open_bus(port: str, handshake: bool = False):
+    """Connect to the arm without the configure step, so nothing is written to it.
+
+    The handshake pings every servo and raises if one is missing; reading does
+    not need it, driving the arm does.
+    """
     # Imported here so replay and listen run without LeRobot installed.
     from lerobot.motors import Motor, MotorCalibration, MotorNormMode
     from lerobot.motors.feetech import FeetechMotorsBus
@@ -99,7 +103,7 @@ def open_bus(port: str):
         for name in JOINTS
     }
     bus = FeetechMotorsBus(port=port, motors=motors, calibration=calibration)
-    bus.connect(handshake=False)
+    bus.connect(handshake=handshake)
     return bus, saved
 
 
@@ -107,7 +111,7 @@ def live(args: argparse.Namespace) -> int:
     port = args.port or find_port()
     record_path = None
     if args.record is not None:
-        record_path = pathlib.Path(args.record or SESSIONS / time.strftime("%Y%m%d-%H%M%S.txt"))
+        record_path = pathlib.Path(args.record or RECORDINGS / time.strftime("%Y%m%d-%H%M%S.txt"))
         if record_path.exists():
             sys.exit(f"{record_path} already exists; pick another name.")
         record_path.parent.mkdir(parents=True, exist_ok=True)
@@ -296,7 +300,7 @@ def main() -> int:
         nargs="?",
         const="",
         metavar="FILE",
-        help="also save the session (default name: sessions/<date>-<time>.txt)",
+        help="also save the session (default name: streamer/recordings/<date>-<time>.txt)",
     )
     live_parser.set_defaults(run=live)
 
