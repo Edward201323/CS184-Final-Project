@@ -132,6 +132,7 @@ The arm stays in its last pose when nothing is arriving.
 | `--check-table NAME` | Say whether a recording ever puts the model of the arm into the table, and quit without opening a window. NAME is a recording's name or its file |
 | `--check-ik N` | Try the inverse kinematics on N random poses, print how close it gets, and quit without opening a window. See "Inverse kinematics" below |
 | `--press KEYS` | Pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend clicks and drags are done: `r`, `1`, `2`, `3`, `p` and a space as themselves, `P` for Shift-P, `<` for Delete, `!` for Enter, `~` for Esc. For testing the menu |
+| `--do "STEP; STEP; ..."` | Work the menu from a list of steps, for testing: `click-on LABEL`, `slide LABEL F`, `seek F`, `key NAME`, `focus N`, `type TEXT`, `click X Y`, `drag X0 Y0 X1 Y1`, `dragball DX DY`, `scroll N`, `wait SECONDS`, `state FILE`, `shot FILE.png`, `close`, `quit`. `state FILE` writes what the menu shows and holds as `name=value` lines. The simulator exits with 3 if a step could not be done. See "Tests" |
 | `--frame-log FILE.csv` | Write one line per frame, for plotting: see "Frame log" below |
 | `--screenshots DIR` | Where the P key saves its pictures (default: `screenshots/` in the project folder) |
 | `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
@@ -167,6 +168,47 @@ writes one line for every frame drawn until the simulator quits:
 | `work_ms` | How long the program itself spent on the frame (reading the socket, kinematics, handing the drawing to OpenGL, the menu) before it waited for the screen. The graphics card's own time is not in it |
 | `sample_seq` | The sequence number of the sample the frame drew, if a new one had arrived; empty if not |
 | `sample_age_ms` | How old that sample was when the frame picked it up: the time since the streamer stamped it, which for the live arm is just before the motors were read |
+
+## Tests
+
+From the project folder:
+
+```sh
+python run_tests.py
+```
+
+builds the simulator and runs every test in the project, the streamer's
+included: about two minutes, no arm needed. Nothing in it touches
+the real arm, the serial port or your recordings; the scripts that drive the
+motors are run against simulated servos. Simulator windows open and close
+during the last part; `python run_tests.py --no-menu` skips that part.
+
+| Suite | Command by itself | What it checks |
+| --- | --- | --- |
+| Unit tests | `simulator/build/simulator_tests` | Everything that needs no window, in C++ (`tests/unit_tests.cpp`): the vector and matrix code, the STL and URDF loaders including broken files, forward kinematics against textbook formulas, the inverse kinematics solver and its limits, the joint map, the socket (parsing, lost and unreadable samples), the PNG writer (decoded back, checksums included), the shapes, and starting, stopping and talking to another program |
+| Forward kinematics | `python simulator/check_fk.py` | Every link's position against the same chain worked out in NumPy and SciPy |
+| Inverse kinematics | `simulator/build/simulator --check-ik 1000` | Random targets, followed and jumped to; see "Inverse kinematics" |
+| Menu | `python simulator/test_menu.py` | Every feature of the menu, in the real simulator: the main page, views, pictures, the frame log, playing on screen (pause, speed, seek, loop), renaming and the name box's editing keys, deleting, the scrolling list, recording by hand and with the sliders (countdown, REC, stop, cancel), Edit servos / move gripper on screen and on the arm, the table, playing on the arm, closing the window with the motors on, Live arm, what is said when a script fails, the command line's options, and the picture itself |
+| Streamer | `python streamer/test_*.py` | See `streamer/README.md` |
+
+The menu test drives the simulator with `--do`, a list of steps that work the
+menu by its labels, and reads back what the menu shows from files the
+simulator writes when a step says `state`:
+
+```sh
+simulator/build/simulator --do "click-on demo; click-on Move the real arm; click-on Play; wait 3; state /tmp/now.txt; key space; wait 1; quit"
+```
+
+`--help` lists the steps. `python simulator/test_menu.py playback` runs only
+the scenarios with "playback" in their name, and `-v` lists every check.
+Each scenario runs in a folder of its own with made-up recordings and
+stand-ins for the scripts in `streamer/`; the stand-ins run those scripts'
+real code against pretend servos.
+
+Not covered by any test, because they need a person or the hardware: a real
+mouse (hovering, dragging a slider or the playback bar, placing the cursor in
+a name by clicking, double click), the clipboard keys, a real scroll wheel,
+the real arm and its supply, and `servo-check/`.
 
 ## The table
 
@@ -224,7 +266,9 @@ damped least squares on the Jacobian:
    target. Damping keeps the turns small when the arm is nearly straight and
    no turn helps much, so a target out of reach makes the arm stretch towards
    it instead of thrashing.
-4. Take a small step, keep every joint inside its limits, and repeat.
+4. Take a small step, keep every joint inside its limits, and repeat. A
+   step is only taken if it leaves the tip no further from the target; if a
+   joint stopped at its limit spoils it, half the step is tried instead.
 
 The tip is the point between the jaws that the URDF marks as
 `gripper_frame_link`. Four joints move it: shoulder pan, shoulder lift, elbow
@@ -249,7 +293,7 @@ simulator/build/simulator --check-ik 1000
 
 tries it without a window, on 1000 random cases of each kind, with the
 URDF's own joint limits. In the last run it kept a moving target within 1 mm
-all the way in 96.6% of cases, reached a far-off target in 68.1% from the
+all the way in 97.9% of cases, reached a far-off target in 67.7% from the
 starting shape alone and in 99.9% once other starting shapes were tried, and
 never left a joint outside its limits. The targets are places the gripper is
 at in some random pose, so every one can be reached.
@@ -288,6 +332,8 @@ in `assets/OpenSans-LICENSE.txt`), made once by `tools/make_font.py`.
 | `src/png.cpp` | Writes screenshots |
 | `tools/make_font.py` | Draws the menu's letters into `assets/font.pgm` (only needed to change the font) |
 | `src/main.cpp` | Options, the window and the frame loop |
+| `tests/unit_tests.cpp` | The unit tests, built as `simulator_tests` |
+| `test_menu.py` | The menu's tests, which run the real simulator |
 
 Each frame takes everything waiting on the socket without ever waiting for
 more, keeps the newest sample, computes the link positions and draws. Reading

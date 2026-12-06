@@ -14,11 +14,18 @@
 extern char** environ;
 
 ChildProcess::~ChildProcess() {
-    if (finishesItself_) {
-        closeInput();  // it takes this as "finish", and carries on by itself
-    } else {
-        stop();
-    }
+    stop();
+}
+
+// Lets go of a program that must never be cut short: its input is closed,
+// which it takes as "finish", and it is left to carry on by itself. What it
+// prints from now on goes nowhere.
+void ChildProcess::letGo() {
+    closeInput();
+    if (output_ >= 0) close(output_);
+    output_ = -1;
+    pid_ = -1;
+    finishesItself_ = false;
 }
 
 bool ChildProcess::start(const std::vector<std::string>& command, std::string& error, bool finishesItself) {
@@ -53,8 +60,21 @@ bool ChildProcess::start(const std::vector<std::string>& command, std::string& e
     environment.push_back(unbuffered);
     environment.push_back(nullptr);
 
+    // Ctrl-C must mean something to the program, whatever it means to the
+    // simulator: started in the background of a shell, the simulator has
+    // Ctrl-C switched off, and the program would inherit that and never hear
+    // interrupt() or stop().
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    sigset_t usual;
+    sigemptyset(&usual);
+    sigaddset(&usual, SIGINT);
+    posix_spawnattr_setsigdefault(&attributes, &usual);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+
     pid_t pid = -1;
-    const int failed = posix_spawn(&pid, command[0].c_str(), &actions, nullptr, arguments.data(), environment.data());
+    const int failed = posix_spawn(&pid, command[0].c_str(), &actions, &attributes, arguments.data(), environment.data());
+    posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     close(ends[1]);
     close(inputEnds[0]);
@@ -144,6 +164,10 @@ bool ChildProcess::running() {
 
 void ChildProcess::stop() {
     if (pid_ < 0) return;
+    if (finishesItself_) {  // never by force: it is holding the arm up
+        letGo();
+        return;
+    }
     int status = 0;
     kill(pid_, SIGINT);
     for (int tries = 0; tries < 200; ++tries) {

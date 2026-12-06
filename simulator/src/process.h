@@ -29,6 +29,8 @@ public:
 
     // Asks the program to finish the way Ctrl-C would, so it can close the
     // arm's serial port, waits up to two seconds, then ends it by force.
+    // A program started with `finishesItself` is never forced: its input is
+    // closed and it is left to finish by itself, without being waited for.
     void stop();
 
     // True while the program is running. Also collects what it has printed;
@@ -44,6 +46,7 @@ public:
 private:
     void readOutput();
     void finish(int status);
+    void letGo();
 
     int pid_ = -1, output_ = -1, input_ = -1, exitCode_ = 0;
     bool finishesItself_ = false;

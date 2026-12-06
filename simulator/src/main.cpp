@@ -53,6 +53,7 @@ struct Options {
     std::string type;         // --type TEXT: pretend this was typed, then Enter, after the pretend clicks
     std::vector<std::array<double, 4>> drags;  // --drag X0 Y0 X1 Y1: pretend drags of the mouse, after the pretend clicks
     std::string press;        // --press KEYS: pretend these shortcut keys were pressed, after the pretend clicks
+    std::string script;       // --do STEPS: a list of pretend inputs and checks, for testing the menu
     std::string frameLog;     // --frame-log FILE: write every frame's timing to this file
     std::string screenshots;  // --screenshots DIR: where the P key saves its pictures
     int port = 18400;
@@ -96,6 +97,22 @@ const char* const kUsage =
     "  --press KEYS             pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend\n"
     "                           clicks and drags are done: r 1 2 3 p and the space as themselves, P for Shift-P,\n"
     "                           \"<\" for Delete, \"!\" for Enter, \"~\" for Esc. For testing the menu\n"
+    "  --do \"STEP; STEP; ...\"   work the menu from a list of steps, a quarter of a second apart, for testing:\n"
+    "                             click-on LABEL   click the button, row, tick box or section with that label\n"
+    "                             slide LABEL F    drag that slider to F, from 0 to 1\n"
+    "                             seek F           drag the playback bar to F, from 0 to 1\n"
+    "                             key NAME         space, delete, enter, esc, r, 1, 2, 3, p or P (Shift-P)\n"
+    "                             focus N          give text box N the keyboard (1 new name, 2 rename)\n"
+    "                             type TEXT        type TEXT; the special characters are those of --type\n"
+    "                             click X Y        press the mouse at that point of the window\n"
+    "                             drag X0 Y0 X1 Y1 press there, drag to the second point, let go\n"
+    "                             dragball DX DY   drag the gripper's ball that far across the window\n"
+    "                             scroll N         turn the wheel N notches over the list\n"
+    "                             wait SECONDS     do nothing for that long\n"
+    "                             state FILE       write what the menu shows and holds to FILE\n"
+    "                             shot FILE.png    save a picture of the whole window\n"
+    "                             close            close the window, as its red button does\n"
+    "                             quit             stop at once\n"
     "  --frame-log FILE.csv     write one line per frame: when it started, how long it lasted, how long the\n"
     "                           program worked on it, and the age of the sample it drew\n"
     "  --screenshots DIR        where the P key saves its pictures (default: screenshots/ in the project folder)\n"
@@ -152,6 +169,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.drags.push_back(drag);
         } else if (flag == "--press" && left >= 1) {
             options.press = argv[++i];
+        } else if (flag == "--do" && left >= 1) {
+            options.script = argv[++i];
         } else if (flag == "--frame-log" && left >= 1) {
             options.frameLog = argv[++i];
         } else if (flag == "--screenshots" && left >= 1) {
@@ -217,16 +236,16 @@ void onScroll(GLFWwindow*, double, double vertical) {
     g_scrolled += vertical;
 }
 
-// What has been typed and not yet used, for a name being written in the menu.
-std::string g_typed;
-std::vector<KeyPress> g_presses;  // the keys that edit rather than type: arrows, Backspace, Cmd-A and so on
+// The keys pressed and not yet used, in order, for a name being written in the
+// menu: characters typed, and the keys that edit (arrows, Backspace, Cmd-A and so on).
+std::vector<KeyPress> g_presses;
 bool g_enter = false, g_escape = false;
 bool g_editing = false;  // a name is being typed: keys are for that, not for the camera or quitting
 // Shortcut keys pressed and not yet used: the key, and whether Shift was held with it.
 std::vector<std::pair<int, bool>> g_shortcuts;
 
 void onCharacter(GLFWwindow*, unsigned int character) {
-    if (character >= 32 && character <= 126) g_typed += static_cast<char>(character);
+    if (character >= 32 && character <= 126) g_presses.push_back({Key::Type, false, false, static_cast<char>(character)});
 }
 
 void onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
@@ -245,7 +264,9 @@ void onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
     if (command && key == GLFW_KEY_X) g_presses.push_back({Key::Cut});
     if (command && key == GLFW_KEY_V) {
         // Pasting is typing whatever is on the clipboard.
-        if (const char* pasted = glfwGetClipboardString(window)) g_typed += pasted;
+        if (const char* pasted = glfwGetClipboardString(window)) {
+            for (const char* c = pasted; *c; ++c) g_presses.push_back({Key::Type, false, false, *c});
+        }
     }
     if (action != GLFW_PRESS) return;
     if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) g_enter = true;
@@ -746,6 +767,8 @@ int main(int argc, char** argv) {
     std::string chosen;          // the recording whose page is open
     std::string playing;         // the recording being played or made
     std::string notice;          // how the last source ended, shown until another is picked
+    std::string shownStatus, shownFollowing;  // what the message box and the chip over the view said in the last frame
+    bool shownWarning = false;                // ... and whether the message box was in amber
     bool noticeIsError = false;
     ChildProcess streamer;
     const std::string recordingsDir = options.streamerDir + "/recordings";
@@ -985,7 +1008,92 @@ int main(int argc, char** argv) {
     const GLFWvidmode* screen = monitor ? glfwGetVideoMode(monitor) : nullptr;
     const double framePeriod = 1.0 / (screen && screen->refreshRate > 0 ? screen->refreshRate : 60);
 
+    // --do: the steps, one after another. Each is a verb and the rest of its text.
+    std::vector<std::pair<std::string, std::string>> steps;
+    {
+        std::istringstream in(options.script);
+        std::string step;
+        while (std::getline(in, step, ';')) {
+            const size_t from = step.find_first_not_of(" \t\n");
+            if (from == std::string::npos) continue;
+            step = step.substr(from, step.find_last_not_of(" \t\n") - from + 1);
+            const size_t space = step.find(' ');
+            steps.push_back({step.substr(0, space), space == std::string::npos ? "" : step.substr(space + 1)});
+        }
+    }
+    size_t stepsDone = 0;
+    double nextStepAt = 0.5;  // seconds after the start; the window needs a moment first
+    bool scriptQuit = false, scriptFailed = false;
+    std::string shotPath;     // a picture of the whole window wanted this frame
+    struct ScriptDrag {
+        double from[2], to[2], startedAt = -10;
+    } scriptDrag;
+    bool scriptClick = false;
+    double scriptClickAt[2] = {};
+
+    // What the menu shows and holds, as "name=value" lines, for a test to read.
+    const char* const kPageNames[] = {"Main", "Recording", "NewRecording", "ConfirmEdit", "ConfirmArmPlayback", "ConfirmDelete"};
+    const char* const kSourceNames[] = {"None", "Live", "Recording", "Record", "Compose", "Pose", "Edit", "ArmPlayback"};
+    auto writeState = [&](const std::string& path) {
+        std::ofstream out(path);
+        if (!out) return false;
+        out.precision(9);
+        auto six = [&](const char* name, const double* values) {
+            out << name << "=";
+            for (int k = 0; k < 6; ++k) out << (k ? " " : "") << values[k];
+            out << "\n";
+        };
+        const double now = glfwGetTime();
+        out << "time=" << now - started << "\n";
+        out << "page=" << kPageNames[static_cast<int>(page)] << "\n";
+        out << "source=" << kSourceNames[static_cast<int>(source)] << "\n";
+        out << "status=" << shownStatus << "\n";
+        out << "status_is_warning=" << shownWarning << "\n";
+        out << "following=" << shownFollowing << "\n";
+        out << "toast=" << (now < toastUntil ? toast : "") << "\n";
+        out << "controls=";
+        for (size_t i = 0; i < ui.drawn().size(); ++i) out << (i ? "|" : "") << ui.drawn()[i];
+        out << "\n";
+        out << "recordings=";
+        for (size_t i = 0; i < recordings.size(); ++i) {
+            out << (i ? "|" : "") << recordings[i] << ":" << (lengths.count(recordings[i]) ? lengths[recordings[i]].second : -1.0);
+        }
+        out << "\n";
+        out << "first_shown=" << firstShown << "\n";
+        out << "chosen=" << chosen << "\nplaying=" << playing << "\nname_typed=" << nameTyped << "\n";
+        out << "editing=" << g_editing << "\n";
+        out << "with_real_arm=" << withRealArm << "\nrecord_real_arm=" << recordRealArm << "\nedit_real_arm=" << editRealArm << "\n";
+        out << "play_at=" << playAt << "\nplay_total=" << playTotal << "\nplay_paused=" << playPaused << "\n";
+        out << "play_speed=" << playSpeed << "\nplay_loop=" << playLoop << "\n";
+        out << "countdown_left=" << (countdownUntil > 0 ? countdownUntil - now : 0.0) << "\n";
+        out << "rec_live=" << recLive << "\nrec_seconds=" << (recLive ? now - recordStartedAt : 0.0) << "\nfinishing=" << finishing << "\n";
+        out << "have_ranges=" << haveRanges << "\n";
+        six("slider_goal", sliderGoal);
+        six("slider_low", sliderLow);
+        six("slider_high", sliderHigh);
+        six("led_pose", ledPose);
+        six("rest_pose", restPose);
+        out << "ik_shown=" << ikShown << "\nik_grabbed=" << ikGrabbed << "\nik_miss=" << ikMiss << "\n";
+        out << "ik_target=" << ikTarget.x << " " << ikTarget.y << " " << ikTarget.z << "\n";
+        double ballX = -1, ballY = -1, depth = 0;
+        int w = 1, h = 1;
+        glfwGetWindowSize(window, &w, &h);
+        if (ikShown) toView(ikTarget, menuShown ? w - kPanelWidth : w, h, ballX, ballY, depth);
+        out << "ik_ball_at=" << ballX << " " << ballY << "\n";
+        out << "arm_depth=" << depthOf(jointValues) - kClearance << "\n";  // how far the arm on screen is into the table; negative is clear
+        out << "supply_now=" << liveVolts << "\nsupply_lowest=" << lowestVolts << "\n";
+        out << "motors_on=" << motorsOn() << "\nasked_to_finish=" << askedToFinish << "\nback_at_rest=" << backAtRest << "\n";
+        out << "eye=" << scene.eye.x << " " << scene.eye.y << " " << scene.eye.z << "\n";
+        out << "heading_deg=" << heading / kDegrees << "\npitch_deg=" << pitch / kDegrees << "\n";
+        out << "samples_received=" << receiver.received << "\nsamples_lost=" << receiver.lost << "\nsamples_malformed=" << receiver.malformed << "\n";
+        out << "samples_per_second=" << shownRate << "\nfps=" << shownFps << "\nlatency_ms=" << shownLatency << "\n";
+        six("last_sample", sample.values);
+        out << "frames=" << frames << "\nwindow=" << w << " " << h << "\n";
+        return static_cast<bool>(out);
+    };
+
     while (true) {
+        if (scriptQuit) break;
         if (glfwWindowShouldClose(window)) {
             // Closing the window while the motors are on: fold the arm away
             // first. Closing it a second time quits at once; the arm still
@@ -1028,6 +1136,95 @@ int main(int argc, char** argv) {
                                               {'!', GLFW_KEY_ENTER}, {'~', GLFW_KEY_ESCAPE}};
             if (keys.count(c)) shortcuts.push_back({keys.at(c), c == 'P'});
         }
+        // --do: the next step, when its time has come.
+        if (stepsDone < steps.size() && frameStart - started >= nextStepAt) {
+            const std::string& verb = steps[stepsDone].first;
+            const std::string& rest = steps[stepsDone].second;
+            ++stepsDone;
+            nextStepAt = frameStart - started + 0.25;
+            std::istringstream numbers(rest);
+            double a = 0, b = 0, c = 0, d = 0;
+            bool understood = true;
+            if (verb == "wait") {
+                understood = static_cast<bool>(numbers >> a);
+                nextStepAt = frameStart - started + a;
+            } else if (verb == "click-on") {
+                ui.pretendClick(rest);
+            } else if (verb == "slide") {
+                const size_t space = rest.find_last_of(' ');
+                understood = space != std::string::npos;
+                if (understood) ui.pretendSlide(rest.substr(0, space), std::atof(rest.c_str() + space + 1));
+            } else if (verb == "seek") {
+                understood = static_cast<bool>(numbers >> a);
+                ui.pretendSeek(a);
+            } else if (verb == "key") {
+                const std::map<std::string, int> keys = {{"space", GLFW_KEY_SPACE}, {"delete", GLFW_KEY_DELETE}, {"enter", GLFW_KEY_ENTER},
+                                                         {"esc", GLFW_KEY_ESCAPE},  {"r", GLFW_KEY_R},           {"1", GLFW_KEY_1},
+                                                         {"2", GLFW_KEY_2},         {"3", GLFW_KEY_3},           {"p", GLFW_KEY_P},
+                                                         {"P", GLFW_KEY_P}};
+                understood = keys.count(rest) > 0;
+                if (understood && g_editing) {
+                    // A name is being typed: the keys are for that, as they are from the keyboard.
+                    if (rest == "enter") g_enter = true;
+                    if (rest == "esc") g_escape = true;
+                } else if (understood) {
+                    shortcuts.push_back({keys.at(rest), rest == "P"});
+                }
+            } else if (verb == "focus") {
+                understood = static_cast<bool>(numbers >> a);
+                ui.focus(static_cast<int>(a));
+            } else if (verb == "type") {
+                for (char letter : rest) {
+                    if (letter == '<') {
+                        g_presses.push_back({Key::Backspace});
+                    } else if (letter == '^') {
+                        g_presses.push_back({Key::SelectAll});
+                    } else if (letter == '[') {
+                        g_presses.push_back({Key::Left});
+                    } else if (letter == '{') {
+                        g_presses.push_back({Key::Left, true});
+                    } else {
+                        g_presses.push_back({Key::Type, false, false, letter});
+                    }
+                }
+            } else if (verb == "click") {
+                understood = static_cast<bool>(numbers >> scriptClickAt[0] >> scriptClickAt[1]);
+                scriptClick = understood;
+            } else if (verb == "drag" || verb == "dragball") {
+                if (verb == "drag") {
+                    understood = static_cast<bool>(numbers >> a >> b >> c >> d);
+                } else {
+                    // From wherever the ball is drawn, that far across the window.
+                    int w = 1, h = 1;
+                    glfwGetWindowSize(window, &w, &h);
+                    double depth = 0;
+                    understood = static_cast<bool>(numbers >> c >> d) && ikShown &&
+                                 toView(ikTarget, menuShown ? w - kPanelWidth : w, h, a, b, depth);
+                    c += a, d += b;
+                }
+                if (understood) {
+                    scriptDrag.from[0] = a, scriptDrag.from[1] = b, scriptDrag.to[0] = c, scriptDrag.to[1] = d;
+                    scriptDrag.startedAt = frameStart;  // it takes 1.3 seconds; later steps happen meanwhile unless they wait
+                }
+            } else if (verb == "scroll") {
+                understood = static_cast<bool>(numbers >> a);
+                scrollLeftOver += a;
+            } else if (verb == "state") {
+                understood = writeState(rest);
+            } else if (verb == "shot") {
+                shotPath = rest;
+            } else if (verb == "close") {
+                glfwSetWindowShouldClose(window, GLFW_TRUE);
+            } else if (verb == "quit") {
+                scriptQuit = true;
+            } else {
+                understood = false;
+            }
+            if (!understood) {
+                std::fprintf(stderr, "[do] could not do \"%s %s\"\n", verb.c_str(), rest.c_str());
+                scriptFailed = true;
+            }
+        }
         bool keySpace = false, keyDelete = false, keyEnter = false, keyEscape = false;
         for (const auto& [key, shift] : shortcuts) {
             if (key == GLFW_KEY_R) setView(kHome);
@@ -1059,6 +1256,13 @@ int main(int argc, char** argv) {
                 held = true;
             }
         }
+        // --do drag: the same, begun by a step.
+        if (frameStart - scriptDrag.startedAt < 1.3) {
+            const double along = std::min((frameStart - scriptDrag.startedAt) / 1.2, 1.0);
+            x = scriptDrag.from[0] + (scriptDrag.to[0] - scriptDrag.from[0]) * along;
+            y = scriptDrag.from[1] + (scriptDrag.to[1] - scriptDrag.from[1]) * along;
+            held = true;
+        }
         const bool pressedNow = held && !wasHeld;
         auto onMenu = [&](double px, double) { return menuShown && px >= windowWidth - kPanelWidth; };
         bool clicked = false;
@@ -1072,6 +1276,11 @@ int main(int argc, char** argv) {
             x = options.clicks[clicksDone].first, y = options.clicks[clicksDone].second;
             clicked = pretendHeld = onMenu(x, y);
             ++clicksDone;
+        }
+        if (scriptClick) {  // --do click
+            x = scriptClickAt[0], y = scriptClickAt[1];
+            clicked = pretendHeld = onMenu(x, y);
+            scriptClick = false;
         }
 
         // Dragging with the left button anywhere else turns the camera where
@@ -1494,13 +1703,12 @@ int main(int argc, char** argv) {
                     } else if (c == '{') {
                         g_presses.push_back({Key::Left, true});
                     } else {
-                        g_typed += c;
+                        g_presses.push_back({Key::Type, false, false, c});
                     }
                 }
                 g_enter = true;
             }
-            ui.keys(g_typed, g_presses, g_enter, g_escape);
-            g_typed.clear();
+            ui.keys(g_presses, g_enter, g_escape);
             g_presses.clear();
             g_enter = g_escape = false;
             // While the camera is being turned the pointer is hidden, so nothing should light up under it.
@@ -1588,6 +1796,7 @@ int main(int argc, char** argv) {
                 if (warn) ui.rect(left, at, 3, words + 16, theme::warning, 1.5);  // an amber edge on anything that needs a second look
                 ui.paragraph(left + 12, at + 8, inner - 24, status, 12, warn ? theme::warning : theme::text);
                 at += words + 16 + 10;
+                shownStatus = status, shownWarning = warn;
             }
             if (motorsOn()) {
                 // The real arm's supply voltage, twice a second from the script driving it. It sags when the
@@ -1990,6 +2199,7 @@ int main(int argc, char** argv) {
             if (source == Source::Edit) following = "Edit servos";
             if (source == Source::Pose) following = "Edit servos, on screen";
             if (source == Source::ArmPlayback) following = "Playing " + playing + " on the arm";
+            shownFollowing = following;
             double chipLeft = 10;
             std::vector<std::string> chips = {"Perspective", following};
             if (frameStart < toastUntil) chips.push_back(toast);  // for a moment: the picture just saved
@@ -2085,6 +2295,10 @@ int main(int argc, char** argv) {
                 }
             }
             ui.end();
+            if (const std::string label = ui.takeUnanswered(); !label.empty()) {
+                std::fprintf(stderr, "[do] nothing on screen is labelled \"%s\"\n", label.c_str());
+                scriptFailed = true;
+            }
             // Shift-P: a picture of the whole window, panel and all.
             if (wantPicture == 2) {
                 const std::string name = savePicture(width, height);
@@ -2097,6 +2311,13 @@ int main(int argc, char** argv) {
             if (const std::string copied = ui.takeCopied(); !copied.empty()) glfwSetClipboardString(window, copied.c_str());
         }
         ++frames;
+        if (!shotPath.empty()) {  // --do shot: this frame, panel and all
+            if (!writePng(shotPath, width, height, renderer.readPixels(width, height))) {
+                std::fprintf(stderr, "[do] could not save %s\n", shotPath.c_str());
+                scriptFailed = true;
+            }
+            shotPath.clear();
+        }
 
         const double now = glfwGetTime();
         if (!options.screenshot.empty() && frames >= 3 && now - started >= options.after) {
@@ -2164,6 +2385,7 @@ int main(int argc, char** argv) {
         }
     }
     glfwTerminate();
+    if (scriptFailed) return 3;  // a step of --do could not be done
     if (!options.screenshot.empty()) {
         if (!saved) {
             std::fprintf(stderr, "Could not save %s\n", options.screenshot.c_str());

@@ -211,3 +211,20 @@ A text file with the same lines as the datagrams, plus a ninth field: how long
 that motor read took, in milliseconds. Lines starting with `#` are comments;
 the header records the column names, the start time, the sample rate and the
 calibration in use.
+
+## Tests
+
+`python run_tests.py`, from the project folder, runs all of these and the
+simulator's own; see `simulator/README.md`. None needs the arm: the scripts
+that drive the motors are run against simulated servos, with a clock that
+runs as fast as the code can loop.
+
+| Test | What it checks |
+| --- | --- |
+| `python streamer/test_stream_angles.py` | The sample format, keeping time, the way back to rest, reading a recording (and the broken ones it refuses), `replay` with `--speed`, `--loop` and `--no-return`, `listen` (rate, lost samples, latency), and the recorder's file |
+| `python streamer/test_replay_controls.py` | `replay --controls`: pause, resume, speed, loop, seek |
+| `python streamer/test_record_armed.py` | `record.py --armed` saves nothing before it is told to go, and leaves no file if it never is |
+| `python streamer/test_record_sliders.py` | The pretend arm's speed and acceleration limits, its range, the return to rest, `--no-save` and `--exact` |
+| `python streamer/test_play_on_arm.py` | `play_on_arm.py`, fourteen cases: a whole recording, Ctrl-C once and twice, a blocked joint, servos that go silent or restart, an arm not at rest, a dead socket, the reports to the menu |
+| `python streamer/test_drive_arm.py` | `drive_arm.py`, seventeen cases of the same kind, with the simulator going away and a sagging supply |
+| `python streamer/test_demo.py` | The demonstration recording: starts and ends at rest, inside every joint's range and speed cap, clear of the table, and exactly what `make_demo.py` makes |

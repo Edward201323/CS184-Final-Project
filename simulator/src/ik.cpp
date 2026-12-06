@@ -103,34 +103,46 @@ double solveIk(const Robot& robot, std::vector<double>& jointValues, const std::
         double biggest = 0;
         for (size_t c = 0; c < n; ++c) biggest = std::max(biggest, std::fabs(turns[c]));
         const double shrink = biggest > kBiggestTurn ? kBiggestTurn / biggest : 1;
-        std::vector<double> next = jointValues;
-        for (size_t c = 0; c < n; ++c) {
-            if (held[c]) continue;
-            double& value = next[chain[c].joint];
-            value = std::min(std::max(value + turns[c] * shrink, chain[c].lower), chain[c].upper);
-        }
-        if (depth) {
-            // Not into anything solid. A step is fine if it leaves the arm clear, or
-            // at least no deeper in than it already was, so an arm that starts
-            // inside something can always come out.
-            const double now = depth(jointValues);
-            auto fine = [&](const std::vector<double>& values) {
-                const double then = depth(values);
-                return then <= 0 || then <= now;
-            };
-            if (!fine(next)) {
-                // Keep the turns that are fine by themselves, one joint after another:
-                // the arm slides along the surface instead of stopping dead.
-                std::vector<double> kept = jointValues;
-                for (size_t c = 0; c < n; ++c) {
-                    const int joint = chain[c].joint;
-                    kept[joint] = next[joint];
-                    if (!fine(kept)) kept[joint] = jointValues[joint];
+        // A joint stopped at its limit part-way through a step, or held back from
+        // something solid, can turn a good step into one that leaves the tip further
+        // away. So a step is only taken if the tip ends no further from the target;
+        // if not, half of it is tried, and half again. If none helps, this is as
+        // near as the solver gets from here.
+        const double depthNow = depth ? depth(jointValues) : 0;
+        bool stepped = false;
+        for (double part = shrink; part > shrink / 10 && !stepped; part /= 2) {
+            std::vector<double> next = jointValues;
+            for (size_t c = 0; c < n; ++c) {
+                if (held[c]) continue;
+                double& value = next[chain[c].joint];
+                value = std::min(std::max(value + turns[c] * part, chain[c].lower), chain[c].upper);
+            }
+            if (depth) {
+                // Not into anything solid. A step is fine if it leaves the arm clear, or
+                // at least no deeper in than it already was, so an arm that starts
+                // inside something can always come out.
+                auto fine = [&](const std::vector<double>& values) {
+                    const double then = depth(values);
+                    return then <= 0 || then <= depthNow;
+                };
+                if (!fine(next)) {
+                    // Keep the turns that are fine by themselves, one joint after another:
+                    // the arm slides along the surface instead of stopping dead.
+                    std::vector<double> kept = jointValues;
+                    for (size_t c = 0; c < n; ++c) {
+                        const int joint = chain[c].joint;
+                        kept[joint] = next[joint];
+                        if (!fine(kept)) kept[joint] = jointValues[joint];
+                    }
+                    next = kept;
                 }
-                next = kept;
+            }
+            if (length(target - positionOf(forwardKinematics(robot, next)[tipLink])) <= miss) {
+                jointValues = next;
+                stepped = true;
             }
         }
-        jointValues = next;
+        if (!stepped) return miss;
     }
     return length(target - positionOf(forwardKinematics(robot, jointValues)[tipLink]));
 }

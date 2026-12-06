@@ -143,8 +143,8 @@ bool Ui::init(const std::string& fontFile, std::string& error) {
     return true;
 }
 
-void Ui::keys(const std::string& typed, const std::vector<KeyPress>& presses, bool enter, bool escape) {
-    typed_ = typed, presses_ = presses, enter_ = enter, escape_ = escape;
+void Ui::keys(const std::vector<KeyPress>& presses, bool enter, bool escape) {
+    presses_ = presses, enter_ = enter, escape_ = escape;
 }
 
 std::string Ui::takeCopied() {
@@ -160,6 +160,13 @@ void Ui::begin(int width, int height, double scale, double mouseX, double mouseY
     fieldClicked_ = false;
     ++frame_;
     vertices_.clear();
+    drawn_.clear();
+}
+
+std::string Ui::takeUnanswered() {
+    std::string label;
+    label.swap(unanswered_);
+    return label;
 }
 
 void Ui::vertex(double x, double y, double u, double v, Color color, double localX, double localY, double halfW,
@@ -266,25 +273,34 @@ bool Ui::hovering(double x, double y, double w, double h) const {
 
 bool Ui::button(double x, double y, double w, double h, const std::string& label, bool active) {
     const bool hovered = hovering(x, y, w, h);
+    drawn_.push_back(label);
+    const bool pretended = !pretendLabel_.empty() && pretendLabel_ == label;
+    if (pretended) pretendLabel_.clear(), pretendAnswered_ = true;
     rect(x, y, w, h, active ? theme::accent : hovered ? theme::hover : theme::bar, 3);
     const double size = 12.5;
     const Color ink = active || hovered ? Color{1, 1, 1, 1} : theme::text;
     text(x + (w - textWidth(label, size)) / 2, y + (h - size * 1.36) / 2, label, size, ink);
-    return hovered && clicked_;
+    return (hovered && clicked_) || pretended;
 }
 
 bool Ui::row(double x, double y, double w, double h, const std::string& label, bool selected) {
     const bool hovered = hovering(x, y, w, h);
+    drawn_.push_back(label);
+    const bool pretended = !pretendLabel_.empty() && pretendLabel_ == label;
+    if (pretended) pretendLabel_.clear(), pretendAnswered_ = true;
     if (selected || hovered) rect(x, y, w, h, selected ? theme::accent : theme::hover, 2);
     const double size = 12.5;
     text(x + 10, y + (h - size * 1.36) / 2, label, size, selected || hovered ? Color{1, 1, 1, 1} : theme::text);
-    return hovered && clicked_;
+    return (hovered && clicked_) || pretended;
 }
 
 bool Ui::section(double x, double y, double w, const std::string& label, bool& open) {
     const double height = 24;
     const bool hovered = hovering(x, y, w, height);
-    if (hovered && clicked_) open = !open;
+    drawn_.push_back(label);
+    const bool pretended = !pretendLabel_.empty() && pretendLabel_ == label;
+    if (pretended) pretendLabel_.clear(), pretendAnswered_ = true;
+    if ((hovered && clicked_) || pretended) open = !open;
     rect(x, y, w, height, hovered ? theme::hover : theme::header, 2);
     // The triangle points down when the section is open, and right when it is closed.
     const double cx = x + 12, cy = y + height / 2, r = 4;
@@ -305,6 +321,13 @@ bool Ui::slider(int id, double x, double y, double w, const std::string& label, 
     const bool onBox = hovering(boxLeft, y, boxWidth, height);
     if (clicked_ && onBox) draggedSlider_ = id;
     bool changed = false;
+    drawn_.push_back(label);
+    if (!pretendSlider_.empty() && pretendSlider_ == label) {
+        pretendSlider_.clear();
+        const double wanted = pretendFraction_ < 0 ? 0 : pretendFraction_ > 1 ? 1 : pretendFraction_;
+        changed = wanted != fraction;
+        fraction = wanted;
+    }
     if (draggedSlider_ == id && (held_ || clicked_)) {
         double wanted = (mouseX_ - boxLeft) / boxWidth;
         wanted = wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
@@ -329,6 +352,11 @@ bool Ui::progress(int id, double x, double y, double w, double& fraction, bool s
         changed = wanted != fraction;
         fraction = wanted;
     }
+    if (seekable && pretendSeek_ >= 0) {
+        changed = pretendSeek_ != fraction;
+        fraction = pretendSeek_ > 1 ? 1 : pretendSeek_;
+        pretendSeek_ = -1;
+    }
     const bool lit = seekable && (draggedSlider_ == id || over);
     const double top = y + (height - bar) / 2;
     rect(x, top, w, bar, theme::field, bar / 2);
@@ -341,7 +369,10 @@ bool Ui::progress(int id, double x, double y, double w, double& fraction, bool s
 bool Ui::toggle(double x, double y, double w, const std::string& label, bool& on, bool enabled) {
     const double height = 22, box = 14, size = 12;
     const bool hovered = enabled && hovering(x, y, w, height);
-    const bool flipped = hovered && clicked_;
+    drawn_.push_back(label);
+    const bool pretended = !pretendLabel_.empty() && pretendLabel_ == label;
+    if (pretended) pretendLabel_.clear(), pretendAnswered_ = true;
+    const bool flipped = (hovered && clicked_) || (pretended && enabled);
     if (flipped) on = !on;
     const float fade = enabled ? 1.0f : 0.4f;  // a box that cannot be used is drawn faint
     text(x + 2, y + (height - size * 1.36) / 2, label, size, faded(hovered ? theme::text : theme::label, fade));
@@ -458,17 +489,19 @@ int Ui::textField(int id, double x, double y, double w, std::string& text, size_
                     if (from != to) copied_ = text.substr(from, to - from);
                     if (press.key == Key::Cut) removeSelection();
                     break;
+                case Key::Type: {
+                    // Typing, or pasting, replaces what is selected and goes in at the cursor.
+                    const char c = press.character;
+                    const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                                         c == '_' || c == ' ';
+                    if (!allowed) break;
+                    removeSelection();
+                    if (text.size() >= longest) break;
+                    text.insert(text.begin() + static_cast<long>(cursor_), c);
+                    anchor_ = ++cursor_;
+                    break;
+                }
             }
-        }
-        // Typing, or pasting, replaces what is selected and goes in at the cursor.
-        for (char c : typed_) {
-            const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
-                                 c == '_' || c == ' ';
-            if (!allowed) continue;
-            removeSelection();
-            if (text.size() >= longest) continue;
-            text.insert(text.begin() + static_cast<long>(cursor_), c);
-            anchor_ = ++cursor_;
         }
         if (enter_) result = 1;
         if (escape_) result = -1;
@@ -490,8 +523,16 @@ int Ui::textField(int id, double x, double y, double w, std::string& text, size_
 }
 
 void Ui::end() {
-    if (clicked_ && !fieldClicked_) focused_ = -1;  // a click elsewhere takes the keyboard away from a text box
-    typed_.clear();
+    // A pretend click or slide that nothing answered to is remembered, to be reported.
+    if (!pretendLabel_.empty()) unanswered_ = pretendLabel_;
+    if (!pretendSlider_.empty()) unanswered_ = pretendSlider_;
+    pretendLabel_.clear();
+    pretendSlider_.clear();
+    pretendSeek_ = -1;
+    drawnLast_ = drawn_;
+    // A click elsewhere takes the keyboard away from a text box. So does a pretend one.
+    if ((clicked_ || pretendAnswered_) && !fieldClicked_) focused_ = -1;
+    pretendAnswered_ = false;
     presses_.clear();
     enter_ = escape_ = false;
     if (vertices_.empty()) return;

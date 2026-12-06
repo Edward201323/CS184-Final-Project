@@ -16,13 +16,14 @@ struct Color {
     float r, g, b, a;
 };
 
-// A key that edits text, as opposed to one that types a letter.
-enum class Key { Left, Right, Home, End, Backspace, Delete, SelectAll, Copy, Cut };
+// What a key does to a text box: type a character, or edit what is there.
+enum class Key { Left, Right, Home, End, Backspace, Delete, SelectAll, Copy, Cut, Type };
 
 struct KeyPress {
     Key key;
     bool shift = false;  // held: the selection stretches instead of the cursor just moving
     bool word = false;   // Left and Right jump a whole word; Backspace and Delete remove one
+    char character = 0;  // for Key::Type: the character typed
 };
 
 // The palette, taken from Isaac Sim's default dark style.
@@ -47,10 +48,10 @@ public:
     // if it cannot be read or the shader fails.
     bool init(const std::string& fontFile, std::string& error);
 
-    // What was typed and which editing keys were pressed since the last
-    // frame, for the text box that has the keyboard. Pasted text counts as
-    // typed. Call before begin().
-    void keys(const std::string& typed, const std::vector<KeyPress>& presses, bool enter, bool escape);
+    // The keys pressed since the last frame, in the order they were pressed,
+    // for the text box that has the keyboard: characters typed and the keys
+    // that edit. Pasted text counts as typed. Call before begin().
+    void keys(const std::vector<KeyPress>& presses, bool enter, bool escape);
 
     // The text a Copy or Cut key took from a text box this frame, for the
     // clipboard; empty if there was none. Call after end().
@@ -135,6 +136,22 @@ public:
     // True while the text box with this id has the keyboard.
     bool typingIn(int id) const { return focused_ == id; }
 
+    // ---- For tests: working the controls by name, without a mouse ----
+
+    // As if the button, row, tick box or section header with this label were
+    // clicked in the coming frame. Call before begin(). A tick box that
+    // cannot be used ignores it, as it would a real click.
+    void pretendClick(const std::string& label) { pretendLabel_ = label; }
+    // As if the slider with this label were dragged to `fraction` in the coming frame.
+    void pretendSlide(const std::string& label, double fraction) { pretendSlider_ = label, pretendFraction_ = fraction; }
+    // As if a progress bar that can be dragged were dragged to `fraction` in the coming frame.
+    void pretendSeek(double fraction) { pretendSeek_ = fraction; }
+    // The label of a pretend click or slide that no control answered to in
+    // the frame just drawn; empty if there was none. Call after end().
+    std::string takeUnanswered();
+    // The labels of the controls drawn in the frame just finished, in the order they were drawn.
+    const std::vector<std::string>& drawn() const { return drawnLast_; }
+
     // True if the pointer is inside this rectangle.
     bool hovering(double x, double y, double w, double h) const;
 
@@ -158,7 +175,7 @@ private:
     int focused_ = -1;        // the text box that has the keyboard, or -1
     bool fieldClicked_ = false;
     long frame_ = 0;          // counts frames, to blink the text cursor
-    std::string typed_, copied_;
+    std::string copied_;
     std::vector<KeyPress> presses_;
     // The focused text box's cursor, and where its selection started; the
     // selected text is whatever lies between the two.
@@ -167,6 +184,10 @@ private:
     bool selecting_ = false;      // the mouse is being dragged across the focused box
     double lastClickAt_ = -10;    // when the focused box was last clicked, to spot a double click
     bool enter_ = false, escape_ = false;
+    std::string pretendLabel_, pretendSlider_, unanswered_;
+    double pretendFraction_ = 0, pretendSeek_ = -1;
+    bool pretendAnswered_ = false;  // a pretend click found its control this frame
+    std::vector<std::string> drawn_, drawnLast_;
 
     // The font picture: characters 32-126, sixteen to a row, one cell each.
     int atlasWidth_ = 1, atlasHeight_ = 1, cellWidth_ = 1, cellHeight_ = 1, padding_ = 0, fontSize_ = 1;
