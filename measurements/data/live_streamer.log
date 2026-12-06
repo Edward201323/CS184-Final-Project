@@ -1,0 +1,6 @@
+Reading /dev/tty.usbmodem5B421340911 at 120 Hz, sending to 127.0.0.1:18411. Ctrl-C to stop.
+Recording to /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/live.txt
+
+Sent 3540 samples in 29.5 s (120.0 Hz), 0 failed reads.
+Motor read time: median 1.09 ms, worst 3.89 ms.
+Saved /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/live.txt (3540 samples)

@@ -1,0 +1,8 @@
+/Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/demo_run3.csv: 4918 frames over 45.8 s, first 1 s left out
+Frame time: median 9.19 ms, mean 9.31, 95th percentile 9.33, 99th 17.01, longest 19.63 (n = 4918)
+Frame rate: median 108.8 fps, mean 107.4 fps; 1.00% of frames slower than 60 fps, 3.03% missed a 120 Hz refresh
+Program's own work per frame: median 0.52 ms, mean 0.55, 95th percentile 0.78, 99th 2.35, longest 9.89 (n = 4918)
+Sample age at pick-up: median 4.40 ms, mean 4.43, 95th percentile 8.33, 99th 9.05, longest 9.97 (n = 4586)
+Frames that drew a new sample: 93.2%
+Wrote /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/demo_run3_frames.png
+Wrote /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/demo_run3_latency.png

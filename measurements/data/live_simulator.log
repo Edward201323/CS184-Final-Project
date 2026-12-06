@@ -1,0 +1,10 @@
+Loaded so101_new_calib: 8 links, 7 joints, 17 parts from 13 mesh files, 398884 triangles.
+Listening on 127.0.0.1:18411. Pick a source from the menu in the window.
+W A S D or the arrow keys move the camera; drag with the mouse to turn it. R, 1, 2, 3 pick a view,
+P saves a picture, Space plays or pauses. Esc quits.
+Drew 3004 frames in 30.8 s (97.5 fps).
+Frame time: median 9.22 ms (109 fps), 95th percentile 16.67 ms, longest 170.39 ms.
+Wrote 3003 frames to /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/live.csv
+Received 3525 samples (114.4 per second), 0 lost, 0 unreadable.
+Sample age when a frame picked it up: 5.39 ms on average over 2854 frames.
+Last sample: seq 3524, shoulder_pan +0.8 deg, shoulder_lift -94.0 deg, elbow_flex +96.2 deg, wrist_flex +78.8 deg, wrist_roll +84.4 deg, gripper 13%

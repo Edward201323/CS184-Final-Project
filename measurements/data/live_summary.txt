@@ -1,0 +1,10 @@
+/Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/live.csv: 2944 frames over 29.8 s, first 1 s left out
+Frame time: median 9.22 ms, mean 10.12, 95th percentile 16.65, 99th 18.32, longest 24.78 (n = 2944)
+Frame rate: median 108.5 fps, mean 98.9 fps; 2.00% of frames slower than 60 fps, 12.98% missed a 120 Hz refresh
+Program's own work per frame: median 0.50 ms, mean 0.57, 95th percentile 0.81, 99th 2.90, longest 11.91 (n = 2944)
+Sample age at pick-up: median 5.40 ms, mean 5.39, 95th percentile 9.18, 99th 9.72, longest 10.82 (n = 2853)
+Frames that drew a new sample: 96.9%
+Wrote /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/live_frames.png
+Motor read (all six servos): median 1.09 ms, mean 1.10, 95th percentile 1.25, 99th 1.39, longest 3.88 (n = 3540)
+Sample rate: 120.0 per second over 29.5 s; longest gap 17.36 ms
+Wrote /Users/edwardsong/Desktop/Projects/School/CS184/Final Project/measurements/data/live_latency.png

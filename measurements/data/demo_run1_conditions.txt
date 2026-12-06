@@ -1,0 +1,1 @@
+window 2560 x 1600 pixels; in front at 1 of 8 checks

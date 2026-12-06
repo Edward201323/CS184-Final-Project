@@ -1,0 +1,14 @@
+build                ok     0.4 s  [100%] Built target simulator_tests
+unit tests           ok     7.3 s  All unit tests passed.
+forward kinematics   ok     0.4 s  Forward kinematics agree to within 5.0e-10 at every link and pose.
+inverse kinematics   ok     0.3 s  and in 999 (99.9%) when other starting shapes are tried as well
+stream_angles        ok    17.3 s  All stream_angles checks passed.
+replay controls      ok     6.3 s  All replay-control checks passed.
+armed recording      ok     5.0 s  All armed-recording checks passed.
+slider recording     ok     7.4 s  All record_sliders checks passed.
+play on the arm      ok     0.1 s  All simulated-arm checks passed.
+drive the arm        ok     0.2 s  All simulated-arm checks passed.
+demonstration        ok     0.4 s  All demonstration checks passed.
+menu                 ok    83.4 s  All 361 menu checks passed in 83 s.
+
+Everything passed: 12 suites in 129 s.
