@@ -204,7 +204,7 @@ def check_datagrams(bus):
 
 
 def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reboot_at=None, stays_stiff=False,
-        broken_socket=False):
+        broken_socket=False, from_anywhere=False):
     clock = Clock()
     bus = FakeBus(clock, start, wall, silent, reboot_at)
     P.time = clock
@@ -215,7 +215,8 @@ def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reb
         clock.events.append((t, lambda: signal.raise_signal(signal.SIGINT)))
     output = io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-        code = P.play(bus, CAL, samples, speed)
+        code = P.play(bus, CAL, samples, speed, from_anywhere=from_anywhere)
+    bus.output = output.getvalue()
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler, "Ctrl-C handler not restored"
     assert bus.torque == stays_stiff, "torque left on"
     if not broken_socket:
@@ -319,6 +320,19 @@ def main():
     bus, code, clock = run("L. Whole recording again, with every socket send failing", REST, rec, broken_socket=True)
     assert code == 0 and off_rest(bus) <= 2 and not bus.datagrams
     assert bus.sent == whole_run, "a failing socket changed what the arm was sent"
+
+    # With from_anywhere, an arm that is not at rest is folded there first instead of being refused.
+    lying = [2046, 1500, 2500, 2800, 2010, 2045]
+    rest = P.rest_pose(CAL)
+    bus, code, clock = run("M. Arm not at rest, told to start from anywhere", lying, recording(REST, come_back=True),
+                           from_anywhere=True)
+    arrived = next(k for k, pose in enumerate(bus.sent) if pose == rest)
+    folding = steps_of([lying] + bus.sent[: arrived + 1])
+    print(f"    folded to rest in {arrived / 60:.1f} s at up to {speed_of(max(folding)):.0f} deg/s; let go"
+          f" {P.farthest(bus.released_at, rest)} ticks from rest")
+    assert code == 0 and "Folding it there first" in bus.output
+    assert max(folding) <= P.step_for(P.FOLD_SPEED) + 1, "folded to rest too fast"
+    assert P.farthest(bus.released_at, rest) <= P.SETTLE_TICKS + 2, "must end at rest, not where it was lying"
 
     print("\nAll simulated-arm checks passed.")
 

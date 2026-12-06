@@ -5,10 +5,15 @@
     streamer/play_on_arm.py wave           # streamer/recordings/wave.txt
     streamer/play_on_arm.py wave --speed 0.5
 
+    streamer/play_on_arm.py wave --from-anywhere   # fold the arm to rest first if it is not there
+
 This DRIVES the servos. Start with the arm folded in its rest position, the
 space around it clear, and your hands off. The arm moves slowly to where the
 recording starts, plays it, then goes back to rest the way it came and only
 then lets go, so it never drops.
+
+The simulator's menu can start this too ("Play on the real arm"); its buttons
+then stand in for the Enter and Ctrl-C keys described here.
 
 Ctrl-C at any time sends it back to rest early. A second Ctrl-C lets go of
 the arm at once, wherever it is; use that if something is being squeezed. It
@@ -22,6 +27,7 @@ listening.
 
 import argparse
 import bisect
+import datetime
 import math
 import pathlib
 import signal
@@ -29,7 +35,7 @@ import socket
 import sys
 import time
 
-from stream_angles import HOST, JOINTS, PORT, RECORDINGS, find_port, format_sample, load_session, open_bus
+from stream_angles import HOST, JOINTS, PORT, RECORDINGS, REST, find_port, format_sample, load_session, open_bus
 
 TICKS_PER_DEGREE = 4096 / 360
 CONTROL_HZ = 60  # goal updates per second
@@ -48,6 +54,19 @@ RELEASE_SECONDS = 3  # how long to keep trying to switch torque off at the end
 LOW_VOLTS = 4.0  # the servos' own low-voltage limit (their Min_Voltage_Limit setting)
 POSITION_MODE = 0
 RETRIES = 3
+# This arm's motors are geared to be moved by hand, and its 5 V supply sags
+# when they work hard, so a joint lifting the arm can be far slower than the
+# speeds above. Where it matters the goal waits for the arm (PatientDriver):
+FOLD_SPEED = 30  # peak degrees/s while folding the arm to rest from wherever it was lying
+LAG_HOLD = round(6 * TICKS_PER_DEGREE)  # further behind its goal than this, and the goal stops until the arm catches up
+STALL_SECONDS = 1.5  # behind and not moving at all for this long means it really is stuck
+STALL_TICKS = 3  # less movement than this, in encoder ticks, counts as not moving
+LOW_VOLTS_HOLD = 4.2  # below this supply voltage the goal also stops, to let the supply recover ...
+SAG_SECONDS = 1.0  # ... for at most this long at a time
+RETURN_TRIES = 3  # times to try again when a joint gets stuck folding the arm away
+RELAX_SECONDS = 1.5  # rest for the motors between those tries, holding the arm where it is
+SETTLE_TICKS = 6  # how close to rest, in encoder ticks (half a degree), the arm must be before it is let go ...
+SETTLE_SECONDS = 3.0  # ... or how long to wait for that at most
 
 
 class Blocked(Exception):
@@ -56,6 +75,32 @@ class Blocked(Exception):
 
 class Restarted(Exception):
     """The servos rebooted mid-move, so they are no longer holding the arm."""
+
+
+class Quiet:
+    """Wraps standard output so that printing can never stop the arm being put away.
+
+    When the simulator starts this script, everything it prints goes down a
+    pipe to the simulator. If the simulator quits or crashes while the motors
+    are on, that pipe closes and an ordinary print would raise an error in the
+    middle of going back to rest, leaving the motors on. Wrapped like this,
+    the words are simply lost.
+    """
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self.stream.write(text)
+        except (OSError, ValueError):
+            return len(text)
+
+    def flush(self) -> None:
+        try:
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass
 
 
 class StopRequests:
@@ -219,6 +264,160 @@ class Driver:
             raise Blocked(f"{joint} is {lag / TICKS_PER_DEGREE:.0f} degrees behind its goal")
 
 
+def note(log, text: str) -> None:
+    """Add one timed line to a log file. Never raises: the log matters less than the arm."""
+    try:
+        log.write(f"{datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]}  {text}\n")
+        log.flush()
+    except (OSError, ValueError):
+        pass
+
+
+class PatientDriver(Driver):
+    """A Driver whose goal can wait for the arm.
+
+    Driver moves the goal on at a fixed speed and calls the arm blocked when a
+    joint falls 15 degrees behind for a quarter of a second. A weak joint
+    lifting the arm falls behind without being blocked at all. While `patient`
+    is set, this one sends the same goal again, step after step, until the arm
+    is within LAG_HOLD of it, and calls a joint stuck only when it has stopped
+    moving altogether. It waits in the same way while the supply voltage is low.
+
+    With `log`, an open file, it also writes where the arm is to it once a
+    second, and at once when something goes wrong.
+    """
+
+    def __init__(self, bus, calibration: dict, udp_port: int = PORT, log=None, patient: bool = True) -> None:
+        super().__init__(bus, calibration, udp_port)
+        self.log, self.patient, self.sends, self.waits = log, patient, 0, 0
+        self.measured = self.goal = self.volts = None
+
+    def read(self) -> list[int]:
+        self.measured = super().read()
+        return self.measured
+
+    def read_volts(self) -> float:
+        self.volts = super().read_volts()
+        return self.volts
+
+    def describe(self) -> str:
+        return (
+            f"goal {self.goal}  measured {self.measured}  supply {self.volts} V (lowest {self.lowest_volts} V)"
+            f"  waited {self.waits} steps for the arm or the supply"
+        )
+
+    def step(self, pose: list[int]) -> None:
+        """One control step: command `pose`, wait out the step, read the arm back."""
+        super().send(pose)
+        self.sends += 1
+        if self.log and self.sends % CONTROL_HZ == 0:
+            note(self.log, self.describe())
+
+    def send(self, pose: list[int]) -> None:
+        self.goal = pose
+        try:
+            self.step(pose)
+            still = sagging = 0
+            marker = self.measured
+            while self.patient:
+                lag, joint = max((abs(a - p), name) for a, p, name in zip(self.measured, pose, JOINTS))
+                behind = lag > LAG_HOLD
+                low = self.volts is not None and self.volts < LOW_VOLTS_HOLD and sagging < SAG_SECONDS * CONTROL_HZ
+                if not behind and not low:
+                    return
+                if behind:
+                    if farthest(self.measured, marker) > STALL_TICKS:
+                        marker, still = self.measured, 0
+                    else:
+                        still += 1
+                    if still >= STALL_SECONDS * CONTROL_HZ:
+                        raise Blocked(f"{joint} has stopped {lag / TICKS_PER_DEGREE:.0f} degrees short of its goal")
+                if low:
+                    sagging += 1
+                self.waits += 1
+                self.step(pose)  # the same goal for another step: time for the arm, and the supply, to catch up
+        except Exception as error:
+            if self.log:
+                note(self.log, f"FAILED with {type(error).__name__}: {error} | {self.describe()}")
+            raise
+
+    def relax(self) -> None:
+        """Hold the arm where it is for RELAX_SECONDS, which takes little current, so the supply can recover."""
+        here = self.read()
+        for _ in range(round(RELAX_SECONDS * CONTROL_HZ)):
+            self.step(here)
+
+    def settle(self, pose: list[int]) -> None:
+        """With the goal already at `pose`, give a slow joint up to SETTLE_SECONDS to arrive there too."""
+        for _ in range(round(SETTLE_SECONDS * CONTROL_HZ)):
+            if farthest(self.measured, pose) <= SETTLE_TICKS:
+                return
+            self.step(pose)
+
+
+def at_rest(pose: list[int], calibration: dict) -> bool:
+    """Whether the arm is folded down: shoulder back against its stop and elbow closed against its own."""
+    lift, elbow = JOINTS.index("shoulder_lift"), JOINTS.index("elbow_flex")
+    return (
+        pose[lift] - calibration["shoulder_lift"]["range_min"] <= REST_TICKS
+        and calibration["elbow_flex"]["range_max"] - pose[elbow] <= REST_TICKS
+    )
+
+
+def rest_pose(calibration: dict) -> list[int]:
+    """The rest position as servo positions: REST, with shoulder lift and elbow just clear of their stops."""
+    return to_ticks(REST, calibration)
+
+
+def glide(start: list[int], end: list[int], speed: float) -> list[list[int]]:
+    """Poses, one per control step, that ease every joint together from `start` to `end`, peaking at `speed` degrees/s."""
+    seconds = farthest(start, end) / TICKS_PER_DEGREE * (math.pi / 2) / speed
+    steps = max(1, math.ceil(seconds * CONTROL_HZ))
+    return [
+        [round(a + (b - a) * (1 - math.cos(math.pi * step / steps)) / 2) for a, b in zip(start, end)]
+        for step in range(1, steps + 1)
+    ]
+
+
+def fold_to_rest(driver: PatientDriver, start: list[int], calibration: dict, stop: StopRequests) -> list[int] | None:
+    """Move the arm from `start`, wherever it was lying, to the rest position, and return that position.
+
+    Every joint glides there together, so the elbow closes as the shoulder
+    swings back, slowly and with the goal waiting for the arm. If a joint gets
+    stuck and stays stuck after RETURN_TRIES tries, the arm is taken back to
+    `start`, where it was lying safely before, and None is returned. A second
+    Ctrl-C raises KeyboardInterrupt.
+    """
+    rest = rest_pose(calibration)
+    path = [start] + glide(start, rest, FOLD_SPEED)
+    was_patient, driver.patient = driver.patient, True
+    try:
+        sent = stuck = dropouts = 0
+        while sent < len(path) - 1:
+            if stop.presses >= 2:
+                raise KeyboardInterrupt
+            try:
+                driver.send(path[sent + 1])
+                sent += 1
+            except ConnectionError:
+                dropouts += 1
+                if dropouts > 2:
+                    raise
+                driver.wait_for_contact()  # carry on if they still hold the arm
+            except Blocked as error:
+                stuck += 1
+                if stuck >= RETURN_TRIES:
+                    print(f"Could not fold the arm to rest: {error}. Putting it back where it was...", file=sys.stderr, flush=True)
+                    go_home(driver, path, sent, stop)
+                    return None
+                print(f"Slow folding to rest: {error}. Resting the motors, then trying again...", flush=True)
+                driver.relax()
+        driver.settle(rest)
+        return rest
+    finally:
+        driver.patient = was_patient
+
+
 def side(value: int, reference: int) -> int:
     """+1 if `value` is above `reference`, -1 if below, 0 if equal."""
     return (value > reference) - (value < reference)
@@ -296,8 +495,19 @@ def release(bus) -> None:
         print("Torque is off; the arm is free to move by hand.")
 
 
-def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed: float, udp_port: int = PORT) -> int:
-    """Drive the arm through `samples` and back to rest. Returns 0 only if the whole recording played."""
+def play(
+    bus,
+    calibration: dict,
+    samples: list[tuple[float, list[float]]],
+    speed: float,
+    udp_port: int = PORT,
+    from_anywhere: bool = False,
+) -> int:
+    """Drive the arm through `samples` and back to rest. Returns 0 only if the whole recording played.
+
+    The arm must be folded at rest to begin with. With `from_anywhere`, an arm
+    that is not is folded to rest first instead of being refused.
+    """
     stop = StopRequests()
     old_handler = signal.getsignal(signal.SIGINT)
     torque_on = False
@@ -311,20 +521,26 @@ def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed
         print("Fold the arm into its rest position, clear the space around it, and keep your hands off.")
         input("Press Enter to start (Ctrl-C sends it back to rest; Ctrl-C twice lets go at once)... ")
 
-        driver = Driver(bus, calibration, udp_port)
+        driver = PatientDriver(bus, calibration, udp_port, patient=False)  # patient only while folding to rest
         home = driver.read()
         driver.idle_volts = driver.read_volts()
-        lift, elbow = JOINTS.index("shoulder_lift"), JOINTS.index("elbow_flex")
-        if (
-            home[lift] - calibration["shoulder_lift"]["range_min"] > REST_TICKS
-            or calibration["elbow_flex"]["range_max"] - home[elbow] > REST_TICKS
-        ):
-            print(
-                "The arm is not in its rest position, so there is nowhere safe to let go of it afterwards.\n"
-                "Fold it all the way down (shoulder back, elbow closed) and run this again.",
-                file=sys.stderr,
-            )
-            return 1
+        if not at_rest(home, calibration):
+            if not from_anywhere:
+                print(
+                    "The arm is not in its rest position, so there is nowhere safe to let go of it afterwards.\n"
+                    "Fold it all the way down (shoulder back, elbow closed) and run this again.",
+                    file=sys.stderr,
+                )
+                return 1
+            print("The arm is not folded at rest. Folding it there first, slowly...", flush=True)
+            for joint, position in zip(JOINTS, home):
+                bus.write("Goal_Position", joint, position, normalize=False, num_retry=RETRIES)
+            signal.signal(signal.SIGINT, stop)
+            torque_on = True
+            bus.enable_torque(num_retry=RETRIES)
+            home = fold_to_rest(driver, home, calibration, stop)
+            if home is None:
+                return 1
 
         first_t = samples[0][0]
         offsets = [t - first_t for t, _ in samples]
@@ -344,13 +560,14 @@ def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed
             input("Press Enter to go ahead, or Ctrl-C to cancel... ")
         print(f"Playing {offsets[-1] / speed:.1f} s of recording.")
 
-        # A servo jumps to its stored goal the moment torque comes on, so make
-        # that goal the position it is already in.
-        for joint, position in zip(JOINTS, home):
-            bus.write("Goal_Position", joint, position, normalize=False, num_retry=RETRIES)
-        signal.signal(signal.SIGINT, stop)
-        torque_on = True
-        bus.enable_torque(num_retry=RETRIES)
+        if not torque_on:
+            # A servo jumps to its stored goal the moment torque comes on, so
+            # make that goal the position it is already in.
+            for joint, position in zip(JOINTS, home):
+                bus.write("Goal_Position", joint, position, normalize=False, num_retry=RETRIES)
+            signal.signal(signal.SIGINT, stop)
+            torque_on = True
+            bus.enable_torque(num_retry=RETRIES)
 
         sent = 0  # index of the last pose the arm was sent
         try:
@@ -382,6 +599,11 @@ def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed
     except KeyboardInterrupt:
         print("\nLetting go of the arm now." if torque_on else "\nCancelled; the arm was not moved.")
         return 1
+    except EOFError:
+        # Whoever was to press Enter has gone (the simulator quit). Both
+        # questions come before the motors are switched on.
+        print("\nCancelled; letting go of the arm at rest." if torque_on else "\nCancelled; the arm was not moved.")
+        return 1
     except Restarted:
         print(
             "\nThe servos restarted in the middle of the move, which makes them let go of the arm.\n"
@@ -412,9 +634,16 @@ def main() -> int:
     parser.add_argument("--speed", type=float, default=1, help="playback speed, at most 1 (default: 1)")
     parser.add_argument("--port", help="serial port of the arm (default: auto-detect)")
     parser.add_argument("--udp-port", type=int, default=PORT, help=f"UDP port on {HOST} the simulator listens on (default: {PORT})")
+    parser.add_argument(
+        "--from-anywhere",
+        action="store_true",
+        help="if the arm is not folded at rest, fold it there first instead of refusing to start",
+    )
     args = parser.parse_args()
     if not 0 < args.speed <= 1:
         parser.error("--speed must be above 0 and at most 1")
+    if not sys.stdout.isatty():  # started by the simulator's menu, which reads what this prints
+        sys.stdout, sys.stderr = Quiet(sys.stdout), Quiet(sys.stderr)
 
     if args.session is None:
         recordings = sorted(RECORDINGS.glob("*.txt"), key=lambda path: path.stat().st_mtime)
@@ -433,7 +662,7 @@ def main() -> int:
         bus, calibration = open_bus(args.port or find_port(), handshake=True)
     except (ConnectionError, RuntimeError) as error:
         sys.exit(f"Could not reach all six servos: {error}\nCheck power and cables, and that nothing else is using the arm.")
-    return play(bus, calibration, samples, args.speed, args.udp_port)
+    return play(bus, calibration, samples, args.speed, args.udp_port, args.from_anywhere)
 
 
 if __name__ == "__main__":

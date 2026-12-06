@@ -3,3 +3,4 @@ CS184-Project-Proposal/
 __pycache__/
 context/
 simulator/build/
+streamer/drive_arm.log

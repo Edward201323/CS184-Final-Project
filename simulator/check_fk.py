@@ -19,6 +19,7 @@ from scipy.spatial.transform import Rotation
 HERE = pathlib.Path(__file__).resolve().parent
 URDF = HERE / "model" / "so101_new_calib.urdf"
 SIMULATOR = HERE / "build" / "simulator"
+JOINT_MAP = HERE / "joint_map.txt"
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 TOLERANCE = 1e-6  # metres for positions; rotation-matrix entries have no unit
 
@@ -43,9 +44,20 @@ def numbers(element, attribute: str, default: str) -> list[float]:
     return [float(x) for x in (element.get(attribute, default) if element is not None else default).split()]
 
 
+def joint_map() -> dict[str, tuple[float, float]]:
+    """(scale, offset) for every joint: model angle in degrees = offset + scale * measured."""
+    table = {}
+    for line in JOINT_MAP.read_text().splitlines():
+        fields = line.split("#")[0].split()
+        if fields:
+            table[fields[0]] = (float(fields[1]), float(fields[2]))
+    return table
+
+
 def expected(pose: list[float]) -> dict[str, np.ndarray]:
-    """World transform of every link, from the URDF text alone."""
+    """World transform of every link, from the URDF and the joint map alone."""
     robot = ET.parse(URDF).getroot()
+    table = joint_map()
     joints = robot.findall("joint")
     children = {joint.find("child").get("link") for joint in joints}
     (root,) = [link.get("name") for link in robot.findall("link") if link.get("name") not in children]
@@ -59,12 +71,8 @@ def expected(pose: list[float]) -> dict[str, np.ndarray]:
             # URDF rpy is rotation about the fixed X, Y, Z axes in that order: SciPy's lowercase "xyz".
             placed = transform(Rotation.from_euler("xyz", numbers(origin, "rpy", "0 0 0")), numbers(origin, "xyz", "0 0 0"))
             if joint.get("type") == "revolute":
-                value = pose[JOINTS.index(joint.get("name"))]
-                if joint.get("name") == "gripper":  # 0-1 spread over the joint's limits
-                    limit = joint.find("limit")
-                    value = float(limit.get("lower")) + value * (float(limit.get("upper")) - float(limit.get("lower")))
-                else:
-                    value = np.radians(value)
+                scale, offset = table[joint.get("name")]
+                value = np.radians(offset + scale * pose[JOINTS.index(joint.get("name"))])
                 axis = np.array(numbers(joint.find("axis"), "xyz", "1 0 0"))
                 placed = placed @ transform(Rotation.from_rotvec(axis / np.linalg.norm(axis) * value), [0, 0, 0])
             world[child] = world[parent] @ placed
@@ -74,7 +82,10 @@ def expected(pose: list[float]) -> dict[str, np.ndarray]:
 def simulated(pose: list[float]) -> dict[str, np.ndarray]:
     """World transform of every link, as the simulator computes it."""
     output = subprocess.run(
-        [SIMULATOR, "--dump-fk", "--pose", *map(str, pose)], check=True, capture_output=True, text=True
+        [SIMULATOR, "--dump-fk", "--joint-map", JOINT_MAP, "--pose", *map(str, pose)],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.split("\n")
     return {
         output[i]: np.array([[float(x) for x in row.split()] for row in output[i + 1 : i + 5]])

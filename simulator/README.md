@@ -19,28 +19,73 @@ no loader such as GLAD is involved.
 
 ## Run
 
-Start the simulator in one terminal:
-
 ```sh
 simulator/build/simulator
 ```
 
-Then send it angles from a second terminal, with any one of:
+A menu in the top left of the window does everything else:
 
-```sh
-streamer/stream_angles.py replay streamer/recordings/jerkoff.txt --loop   # a recording, then back to rest; no arm needed
-streamer/stream_angles.py live                                            # the arm, moved by hand
-streamer/record.py NAME                                                   # the same, while saving it
-streamer/play_on_arm.py NAME                                              # the arm playing a recording (drives the motors)
-```
+| Click | What happens |
+| --- | --- |
+| **Live arm** | The on-screen arm follows the real one: move a joint by hand and it moves with you. Read-only; the arm stays free |
+| **Edit servos (moves the real arm)** | Switches the real arm's motors on and shows a slider per joint. Drag one and that servo turns there, at no more than 60 degrees a second. **Done: back to rest** folds the arm away and switches the motors off |
+| **+ New recording** | Opens a page with **Start** and a **Use the real arm** switch. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched. Either way it is saved as `streamer/recordings/take-01.txt`, `take-02.txt` and so on when you click **Stop and save**, and joins the list. A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
+| A name under **Recordings** | Opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm. **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
+| **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
 
-The camera is free to move, with the simulator window active:
+The frame rate is at the top right of the menu. The line under the title says
+what is happening, or how the last thing ended, for example that the arm is
+not plugged in. While the real arm is being driven the on-screen arm keeps
+showing where the real arm actually is, not where it was told to go, and what
+the driving script says is also printed in the terminal as `[arm] ...`.
+`simulator/build/simulator --live` and `--play NAME` start with a source
+already picked.
+
+**Edit servos and a recording's Play drive the motors.** Each asks for a
+second click first; keep your hands clear after it. If the arm is not folded
+in its rest position, it first switches the motors on where the arm lies and
+folds it to rest, slowly, every joint together. A recording that does not
+start at rest is then reached by a second slow move. If the arm gets stuck
+while folding, it is put back where it was lying and let go there. Both end
+by going back to rest and only then switching the
+motors off, and they do that too if a joint cannot follow, or if you close the
+window or the simulator stops for any reason: the arm is never left held up
+and never dropped. Closing the window once folds the arm away and then quits;
+closing it twice quits at once and the arm still folds itself away. Ctrl-C
+twice in the terminal is the one thing that lets go of the arm where it is.
+The message at the end says plainly whether the arm got back to rest.
+
+This arm's motors are geared to be moved by hand and its 5 V supply sags when
+they work hard, so in Edit servos the goal waits for the arm: a joint that is
+slow, because it is lifting the arm or the voltage has dropped, is given time
+rather than treated as blocked. A joint that stops altogether on the way back
+is tried again twice, after a pause, before the arm is let go. A stronger 5 V
+supply is still the real cure for an arm that struggles.
+Each Edit servos session is also written to `streamer/drive_arm.log`.
+
+Behind a click the simulator starts one of the scripts in `streamer/`, the
+same ones you can run yourself, and only one at a time, so only one program
+uses the arm's serial port:
+
+| Menu item | Script |
+| --- | --- |
+| Live arm | `stream_angles.py live` |
+| Play, with Move the real arm off | `stream_angles.py replay` |
+| + New recording, with the real arm | `record.py` |
+| + New recording, with the sliders | `record_sliders.py`, sent the sliders' pose through a pipe |
+| Edit servos | `drive_arm.py`, sent the sliders' pose through a pipe |
+| Play, with Move the real arm on | `play_on_arm.py --from-anywhere`, with the menu's clicks standing in for its Enter and Ctrl-C |
+
+Starting one from a second terminal still works.
+
+The camera is free to move, with the simulator window active. A press that
+starts on the menu is a click for the menu; anywhere else it moves the camera:
 
 | To | Do |
 | --- | --- |
 | Move forwards or backwards, the way the camera faces | W or S, or the up or down arrow |
 | Move sideways | A or D, or the left or right arrow |
-| Turn the camera where it stands | Drag with the left mouse button |
+| Turn the camera where it stands | Drag with the left mouse button. The pointer is hidden and stays put while you drag |
 
 Esc or
 closing the window quits. The title bar shows samples received per
@@ -52,13 +97,20 @@ The arm stays in its last pose when nothing is arriving.
 
 | Option | What it does |
 | --- | --- |
-| `--pose P L E W R G` | Hold one pose and ignore the socket: shoulder pan, shoulder lift, elbow flex, wrist flex and wrist roll in degrees, then the gripper as 0 to 1 |
+| `--live` | Start following the real arm at once, as the menu's Live arm button does |
+| `--play NAME` | Start playing `streamer/recordings/NAME.txt` at once, as clicking it does |
+| `--click X Y` | Pretend the mouse was clicked at that point of the window. Can be given several times; the clicks then come 1.5 seconds apart, the first after 1 second. For testing the menu |
+| `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
+| `--streamer DIR` | Folder holding `stream_angles.py`, `drive_arm.py` and `recordings/` (default: `streamer/`) |
+| `--pose P L E W R G` | Hold one pose and ignore the socket (no menu): shoulder pan, shoulder lift, elbow flex, wrist flex and wrist roll in degrees, then the gripper as 0 to 1 |
 | `--view AZIMUTH ELEVATION` | Where the camera starts, in degrees around and above the arm (default `-55 17`) |
 | `--screenshot FILE.png` | Save one frame and quit |
 | `--after SECONDS` | With `--screenshot`: run this long first |
 | `--dump-fk` | Print every link's transform for the pose and quit, without opening a window |
+| `--camera EX EY EZ LX LY LZ FOV` | Put the camera at E looking at L, in metres, with this vertical field of view in degrees. For matching a photo; overrides `--view` |
 | `--port N` | UDP port to listen on (default 18400) |
 | `--urdf FILE` | Robot description to load (default: `model/so101_new_calib.urdf`) |
+| `--joint-map FILE` | Table matching measured values to the model's joints (default: `joint_map.txt`) |
 
 For example, the real arm's rest position seen from the other side:
 
@@ -79,7 +131,10 @@ within 1e-9 m. Needs the simulator built; opens no window.
 ## How it works
 
 All of it is this project's own code except window creation (GLFW) and XML
-parsing (TinyXML2). There is no robotics or physics library.
+parsing (TinyXML2). There is no robotics, physics or user-interface library:
+the menu is drawn by `src/ui.cpp`, and its letters come from a picture of the
+Open Sans font (the one Isaac Sim's menus use, under the SIL Open Font License
+in `assets/OpenSans-LICENSE.txt`), made once by `tools/make_font.py`.
 
 | File | What it does |
 | --- | --- |
@@ -87,10 +142,14 @@ parsing (TinyXML2). There is no robotics or physics library.
 | `src/stl.cpp` | Reads STL meshes (binary and ASCII) and smooths their normals across gentle edges |
 | `src/urdf.cpp` | Reads the URDF: links, their meshes and colours, joints, limits |
 | `src/kinematics.cpp` | Forward kinematics: joint angles in, every link's position out |
+| `src/jointmap.cpp` | Reads `joint_map.txt` |
 | `src/udp.cpp` | Non-blocking UDP receiver for the streamer's datagrams |
 | `src/renderer.cpp` | OpenGL 4.1 shaders and drawing: see "How it is drawn" |
 | `src/shapes.cpp` | Builds the platform and the ground plane |
+| `src/ui.cpp` | The menu: rectangles, text and buttons drawn over the 3D view |
+| `src/process.cpp` | Starts and stops the streamer the menu asks for, and reads what it prints |
 | `src/png.cpp` | Writes screenshots |
+| `tools/make_font.py` | Draws the menu's letters into `assets/font.pgm` (only needed to change the font) |
 | `src/main.cpp` | Options, the window and the frame loop |
 
 Each frame takes everything waiting on the socket without ever waiting for
@@ -125,13 +184,48 @@ under soft studio light. Each frame is drawn in two passes.
 | Ground | One large square with grid lines drawn in the shader, thin every 10 cm and bold every 50 cm, fading into the horizon |
 | Sky | A gradient worked out per pixel from the view direction; reflections use the same one |
 
+## Matching the model to the arm
+
+`joint_map.txt` turns each measured value into the model's joint angle:
+
+```
+model angle in degrees = offset + scale * measured
+```
+
+It has one line per joint and is read when the simulator starts, so changing
+it needs no rebuild. A scale of -1 reverses a joint; the offset moves its
+zero. Live samples, replayed samples and `--pose` all pass through it, and
+`check_fk.py` reads the same file.
+
+What is in it, and why:
+
+| Joint | Scale | Offset | Where it comes from |
+| --- | ---: | ---: | --- |
+| shoulder_pan | 1 | 0 | Direction checked against a photo from above; zero not measured |
+| shoulder_lift | 1 | -8.5 | Fitted to a side photo, to about 3 degrees |
+| elbow_flex | 1 | -6.4 | Fitted to a side photo, to about 3 degrees |
+| wrist_flex | 1 | 2 | Fitted to a side photo, to about 5 degrees |
+| wrist_roll | 1 | 15 | Fitted to a side photo, to about 15 degrees |
+| gripper | 122.2 | -10 | Calibrated travel is 122.2 degrees; the model's jaws meet within 2 mm at -10 |
+
+Every scale is +1: LeRobot's own kinematics feeds its calibrated degrees into
+this same URDF without reversing anything, and the photos agree. The offsets
+exist because both the URDF and the calibration put zero at the middle of a
+joint's travel, but the calibration's middle is the middle of however far the
+joint was swept by hand, and wrist roll's zero is wherever the wrist was when
+the calibration started.
+
+The fit: the arm was photographed from the side, its joints were read at that
+moment, and the model was drawn at those readings from the photo's viewpoint
+(`--camera`) with different offsets until the two pictures agreed. Without the
+offsets the model's gripper is 27 mm under the table at the rest pose; with
+them it rests on it. The camera position was itself estimated by eye, which
+is what limits the accuracy.
+
 ## Not done yet
 
-- **The model is not matched to the real arm.** The five arm joints are shown
-  exactly as measured, with no sign or zero correction, and the gripper's 0 to
-  1 is spread over the URDF jaw's -10 to 100 degrees. The table for these
-  corrections is in `src/main.cpp`. One visible effect: at the rest pose the
-  model's gripper sinks 27 mm into the platform, which the real arm cannot do.
+- The match to the real arm rests on one photo of one pose, and shoulder
+  pan's zero was not measured. See "Matching the model to the arm".
 
 ## The model
 

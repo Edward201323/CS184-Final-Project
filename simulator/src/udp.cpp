@@ -21,7 +21,8 @@ bool UdpReceiver::open(int port, std::string& error) {
     address.sin_port = htons(static_cast<uint16_t>(port));
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (socket_ < 0 || bind(socket_, reinterpret_cast<sockaddr*>(&address), sizeof address) < 0 ||
-        fcntl(socket_, F_SETFL, O_NONBLOCK) < 0) {  // non-blocking: reading never holds up a frame
+        fcntl(socket_, F_SETFL, O_NONBLOCK) < 0 ||  // non-blocking: reading never holds up a frame
+        fcntl(socket_, F_SETFD, FD_CLOEXEC) < 0) {  // not passed on to programs the simulator starts
         error = "cannot listen on 127.0.0.1:" + std::to_string(port) + " (" + std::strerror(errno) + ")";
         if (socket_ >= 0) close(socket_);
         socket_ = -1;

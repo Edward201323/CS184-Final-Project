@@ -17,6 +17,18 @@ streamer/record.py          # saves streamer/recordings/<date>-<time>.txt
 streamer/record.py wave     # saves streamer/recordings/wave.txt
 ```
 
+The simulator's **+ New recording** button does the same and names the files
+`take-01`, `take-02` and so on.
+
+It can also make a recording with no arm at all. With **Use the real arm**
+switched off, the simulator starts `record_sliders.py`, which is not run by
+hand: the menu's six sliders move a pretend arm, each joint capped at 90
+degrees per second and kept inside the real arm's calibrated range, and its
+motion is saved in the same format. It starts folded at rest and a move back
+to rest is added when you stop, so the result plays on the real arm like any
+other. A `#` line in the file's header says it was made this way.
+`python streamer/test_record_sliders.py` checks it.
+
 Move the arm, then press Ctrl-C to stop and save. Read-only: no torque, no
 writes to the servos. Start with the arm folded in its rest position, and fold
 it back before stopping if the recording will be played on the arm: playback
@@ -30,9 +42,15 @@ streamer/play_on_arm.py wave             # streamer/recordings/wave.txt
 streamer/play_on_arm.py wave --speed 0.5 # half speed
 ```
 
+The simulator's menu can start this too: open a recording there and click
+**Play**.
+
 This one drives the servos. Start with the arm folded in its rest position,
 nothing in its way, and your hands off; it refuses to start from anywhere else,
-because rest is the only place it can safely let go. It then:
+because rest is the only place it can safely let go. With `--from-anywhere`,
+which is what the simulator's menu uses, an arm that is not at rest is instead
+folded to rest first: slowly, every joint together, with the goal waiting for
+a slow joint, and put back where it was lying if it gets stuck. It then:
 
 1. moves slowly to the pose the recording starts in (asking first if that is
    more than 15 degrees away),
@@ -63,6 +81,20 @@ changes the port.
 
 `test_play_on_arm.py` runs all of this against a simulated arm, with no
 hardware: `python streamer/test_play_on_arm.py`.
+
+## Drive the arm from the simulator's sliders
+
+`drive_arm.py` is what the simulator's **Edit servos** button starts; it is
+not run by hand. The simulator sends it poses down a pipe and it moves the
+real arm to them, every joint capped at 40 degrees per second, and the goal it
+gives the servos waits for a joint that is slow or a supply that has sagged.
+It uses the same safety rules as `play_on_arm.py`: it only starts from rest, it goes back
+to rest the way it came before switching torque off, it heads back by itself
+if a joint is blocked or the servos drop out, and Ctrl-C twice lets go at
+once. It also goes back to rest if the simulator quits or crashes. Like
+`play_on_arm.py` it sends the arm's measured positions to the socket.
+
+`python streamer/test_drive_arm.py` runs all of this against a simulated arm.
 
 ## Stream to the simulator
 

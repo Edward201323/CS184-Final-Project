@@ -1,0 +1,24 @@
+# How each value measured on the real arm becomes a joint angle of the model:
+#
+#     model angle in degrees = offset + scale * measured
+#
+# `measured` is what the streamer sends: degrees for the five arm joints
+# (0 = the middle of the joint's calibrated travel) and 0 to 1 for the gripper
+# (0 = closed). A scale of -1 reverses a joint. The gripper's scale is how far
+# the jaw swings from closed to fully open, in degrees.
+#
+# The simulator reads this file when it starts; edit it and run it again.
+#
+# Fitted on 2026-12-05 by drawing the model from where a side photo of the
+# arm was taken, at the joint values read from the arm for that photo, and
+# adjusting until the two agreed. Good to about 3 degrees for shoulder lift
+# and elbow, 5 for wrist flex and 15 for wrist roll. Shoulder pan was only
+# checked for direction, from a photo taken above the arm.
+#
+# joint          scale   offset
+shoulder_pan       1        0
+shoulder_lift      1       -8.5
+elbow_flex         1       -6.4
+wrist_flex         1        2
+wrist_roll         1       15
+gripper          122.2    -10

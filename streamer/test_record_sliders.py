@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Check record_sliders.py. Needs no hardware and takes about three seconds.
+
+    python streamer/test_record_sliders.py
+"""
+
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+import play_on_arm as P
+import record_sliders as R
+import stream_angles as A
+import test_play_on_arm as T
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def main():
+    # One step never moves a joint faster than the cap, and stops exactly on the pose asked for.
+    pose, wanted = [0.0] * 6, [1.0, -1.0, 0.5, 0.0, 0.002, 1.0]
+    for _ in range(400):
+        nearer = R.follow(pose, wanted, 120)
+        assert all(abs(math.degrees(b - a)) * 120 <= R.SLIDER_SPEED + 1e-6 for a, b in zip(pose[:5], nearer[:5]))
+        pose = nearer
+    assert pose == wanted, pose
+
+    # The real thing: run it as the simulator does, on a pipe, into a scratch folder.
+    with tempfile.TemporaryDirectory() as folder:
+        scratch = pathlib.Path(folder)
+        for script in ("record_sliders.py", "drive_arm.py", "play_on_arm.py", "stream_angles.py"):
+            (scratch / script).write_text((HERE / script).read_text())
+        child = subprocess.Popen(
+            [sys.executable, str(scratch / "record_sliders.py"), "made-up", "--udp-port", "18499"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        asked = [0.6, -0.4, 0.3, 0.2, 0.5, 0.9]
+        time.sleep(0.5)
+        child.stdin.write(" ".join(map(str, asked)) + "\n")
+        child.stdin.flush()
+        time.sleep(1.2)
+        child.stdin.write("9 9 9 9 9 9\n")  # far outside every joint's range
+        child.stdin.flush()
+        time.sleep(0.8)
+        child.stdin.write("q\n")
+        child.stdin.flush()
+        output, _ = child.communicate(timeout=30)
+        assert child.returncode == 0, output
+        lines = output.strip().split("\n")
+        assert lines[0].startswith("RANGES") and lines[1].startswith("POSE") and lines[-1].startswith("Saved"), output
+
+        samples = A.load_session(scratch / "recordings" / "made-up.txt")
+        rest = P.to_angles(P.rest_pose(T.CAL), T.CAL)
+        lows, highs = R.limits(T.CAL)
+        poses = [values for _, values in samples]
+        assert all(abs(a - b) < 1e-4 for a, b in zip(poses[0], rest)), "must start folded at rest"
+        assert all(abs(a - b) < 1e-4 for a, b in zip(poses[-1], rest)), "must end back at rest"
+        assert all(low - 1e-4 <= v <= high + 1e-4 for pose in poses for v, low, high in zip(pose, lows, highs)), "left the arm's range"
+        moved = max(abs(pose[k] - rest[k]) for pose in poses for k in range(5))
+        fastest = max(abs(math.degrees(b[k] - a[k])) * 120 for a, b in zip(poses, poses[1:]) for k in range(5))
+        print(f"{len(samples)} samples, furthest joint moved {math.degrees(moved):.0f} degrees, fastest joint {fastest:.0f} degrees/s,"
+              " starts and ends at rest, stays inside the arm's range.")
+        assert moved > math.radians(30) and fastest <= R.SLIDER_SPEED + 1
+        assert P.at_rest(P.to_ticks(poses[0], T.CAL), T.CAL), "play_on_arm.py must accept where it starts"
+    print("All record_sliders checks passed.")
+
+
+if __name__ == "__main__":
+    main()

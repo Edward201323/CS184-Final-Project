@@ -15,14 +15,19 @@ find_package(glfw3 3.3 REQUIRED)
 find_package(tinyxml2 REQUIRED)
 find_package(OpenGL REQUIRED)
 
+get_filename_component(STREAMER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../streamer" ABSOLUTE)
+
 add_executable(simulator
   src/main.cpp
+  src/jointmap.cpp
   src/kinematics.cpp
   src/png.cpp
+  src/process.cpp
   src/renderer.cpp
   src/shapes.cpp
   src/stl.cpp
   src/udp.cpp
+  src/ui.cpp
   src/urdf.cpp
 )
 target_link_libraries(simulator PRIVATE glfw tinyxml2::tinyxml2 OpenGL::GL)
@@ -31,4 +36,7 @@ target_compile_definitions(simulator PRIVATE
   GL_SILENCE_DEPRECATION
   GLFW_INCLUDE_NONE
   DEFAULT_URDF="${CMAKE_CURRENT_SOURCE_DIR}/model/so101_new_calib.urdf"
+  DEFAULT_JOINT_MAP="${CMAKE_CURRENT_SOURCE_DIR}/joint_map.txt"
+  DEFAULT_FONT="${CMAKE_CURRENT_SOURCE_DIR}/assets/font.pgm"
+  DEFAULT_STREAMER_DIR="${STREAMER_DIR}"
 )
