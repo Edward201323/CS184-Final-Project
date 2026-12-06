@@ -35,7 +35,8 @@ a recording plays a bar along the bottom shows how far through it is.
 | --- | --- |
 | **Live arm** | The on-screen arm follows the real one: move a joint by hand and it moves with you. Read-only; the arm stays free |
 | **Edit servos** | Shows a slider per joint. With **Move the real arm** ticked under it (the default), it first switches the real arm's motors on, and dragging a slider turns that servo there, at no more than 40 degrees a second; **Done: back to rest** folds the arm away and switches the motors off. Unticked, the sliders only pose the arm on screen and the real arm is not touched |
-| **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched. Either way it is saved as `streamer/recordings/NAME.txt` when you click **Stop and save**, and joins the list. A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
+| **Move the gripper** | Inverse kinematics, on screen only. An orange ball sits at the gripper's tip: drag it in the 3D view and the arm works out its own joint angles to keep the gripper on it, with the sliders showing them. Scroll while dragging to push the ball away or pull it nearer; the Front, Side and Top views make it easy to move it straight. The ball turns red, and the panel says how far short the gripper is, while it is somewhere the arm cannot reach. Let go there and the arm tries other shapes that might reach it; if none does, the ball goes back to the gripper. **Done: back to rest** ends it. The real arm is never moved |
+| **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched; the orange ball of **Move the gripper** is there too, so a motion made by dragging the gripper about can be recorded. Either way it is saved as `streamer/recordings/NAME.txt` when you click **Stop and save**, and joins the list. A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
 | A name under **Recordings** | Each name has its length beside it, in minutes and seconds. Clicking one opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm (the switch is locked while something is playing). On screen only, **Speed** (0.25x to 2x) and **Loop** set how it plays and can be changed while it does; a bar shows how far it has got, and clicking or dragging on the bar jumps there; **Pause** holds it and **Resume** carries on. Its name is in a box: click the box, or **Rename**, and type a new one (Enter or **Save name** to keep it, Esc or **Cancel** to put the old one back). **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
 | **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
 | **Home**, **Front**, **Side**, **Top** at the foot of the panel | Put the camera in a fixed place: where it started, in front of the arm, at its side, or straight above. Each is the same every time, so pictures taken from one can be compared |
@@ -87,6 +88,7 @@ uses the arm's serial port:
 | + New recording, with the sliders | `record_sliders.py`, sent the sliders' pose through a pipe |
 | Edit servos, with Move the real arm on | `drive_arm.py`, sent the sliders' pose through a pipe |
 | Edit servos, with it off | `record_sliders.py --no-save`, likewise |
+| Move the gripper | `record_sliders.py --no-save` again: the solver's joint angles go down the pipe as a slider pose |
 | Play, with Move the real arm on | `play_on_arm.py --from-anywhere`, with the menu's clicks standing in for its Enter and Ctrl-C |
 
 Starting one from a second terminal still works.
@@ -105,6 +107,7 @@ word at a time. **Rename** selects the whole name, ready to be typed over:
 | Move forwards or backwards, the way the camera faces | W or S, or the up or down arrow |
 | Move sideways | A or D, or the left or right arrow |
 | Turn the camera where it stands | Drag with the left mouse button. The pointer is hidden and stays put while you drag |
+| Move the gripper's target | With **Move the gripper** on, drag the orange ball; scroll while dragging for nearer or further |
 | Jump to a fixed view | R for where the camera started, 1 for the front, 2 for the side, 3 for the top |
 | Save a picture of the 3D view | P. Shift-P saves the whole window, panel included |
 | Play, pause or carry on | Space. On a recording's page it does what **Play** does; while a recording plays on screen it pauses and resumes; while the real arm plays one it does what **Stop: back to rest** does |
@@ -126,7 +129,9 @@ The arm stays in its last pose when nothing is arriving.
 | `--play NAME` | Start playing `streamer/recordings/NAME.txt` at once, as clicking it does |
 | `--click X Y` | Pretend the mouse was clicked at that point of the window. Can be given several times; the clicks then come 1.5 seconds apart, the first after 1 second. For testing the menu |
 | `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done. In it `<` is Backspace, `^` is select all, `[` is the left arrow and `{` is Shift with the left arrow. For testing the menu |
-| `--press KEYS` | Pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend clicks are done: `r`, `1`, `2`, `3`, `p` and a space as themselves, `P` for Shift-P, `<` for Delete, `!` for Enter, `~` for Esc. For testing the menu |
+| `--drag X0 Y0 X1 Y1` | Pretend the mouse was pressed at the first point, dragged to the second over about a second, and let go. Can be given several times; comes after the pretend clicks. For testing the gripper's target |
+| `--check-ik N` | Try the inverse kinematics on N random poses, print how close it gets, and quit without opening a window. See "Inverse kinematics" below |
+| `--press KEYS` | Pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend clicks and drags are done: `r`, `1`, `2`, `3`, `p` and a space as themselves, `P` for Shift-P, `<` for Delete, `!` for Enter, `~` for Esc. For testing the menu |
 | `--frame-log FILE.csv` | Write one line per frame, for plotting: see "Frame log" below |
 | `--screenshots DIR` | Where the P key saves its pictures (default: `screenshots/` in the project folder) |
 | `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
@@ -163,6 +168,49 @@ writes one line for every frame drawn until the simulator quits:
 | `sample_seq` | The sequence number of the sample the frame drew, if a new one had arrived; empty if not |
 | `sample_age_ms` | How old that sample was when the frame picked it up: the time since the streamer stamped it, which for the live arm is just before the motors were read |
 
+## Inverse kinematics
+
+Forward kinematics takes joint angles and gives where every link is. Inverse
+kinematics goes the other way: given where the gripper should be, it finds
+joint angles that put it there. `src/ik.cpp` does it with no library, by
+damped least squares on the Jacobian:
+
+1. Work out where the gripper's tip is now (forward kinematics), and the
+   straight line from there to the target.
+2. For each joint, work out which way the tip moves when that joint turns a
+   little: the joint's axis crossed with the line from the joint to the tip.
+   Those directions, one per joint, are the Jacobian.
+3. Find the smallest set of turns that moves the tip along the line to the
+   target. Damping keeps the turns small when the arm is nearly straight and
+   no turn helps much, so a target out of reach makes the arm stretch towards
+   it instead of thrashing.
+4. Take a small step, keep every joint inside its limits, and repeat.
+
+The tip is the point between the jaws that the URDF marks as
+`gripper_frame_link`. Four joints move it: shoulder pan, shoulder lift, elbow
+and wrist flex. That is one more than a point in space needs, and the spare
+freedom is used to ease each joint towards the middle of its travel. Wrist
+roll and the jaw are left to their sliders. The limits are the same calibrated
+ranges the sliders have.
+
+While the ball is dragged the solver starts each frame from the pose it found
+the frame before, so the arm follows smoothly, but it can be led into a shape
+where a joint is against its limit and the ball is out of reach though another
+shape would reach it. When the ball is let go like that, the solver is run
+again from a spread of other starting shapes and the first that reaches is
+used. Nothing checks for the arm hitting the platform or itself.
+
+```sh
+simulator/build/simulator --check-ik 1000
+```
+
+tries it without a window, on 1000 random cases of each kind, with the
+URDF's own joint limits. In the last run it kept a moving target within 1 mm
+all the way in 96.6% of cases, reached a far-off target in 68.1% from the
+starting shape alone and in 99.9% once other starting shapes were tried, and
+never left a joint outside its limits. The targets are places the gripper is
+at in some random pose, so every one can be reached.
+
 ## Check the forward kinematics
 
 ```sh
@@ -187,10 +235,11 @@ in `assets/OpenSans-LICENSE.txt`), made once by `tools/make_font.py`.
 | `src/stl.cpp` | Reads STL meshes (binary and ASCII) and smooths their normals across gentle edges |
 | `src/urdf.cpp` | Reads the URDF: links, their meshes and colours, joints, limits |
 | `src/kinematics.cpp` | Forward kinematics: joint angles in, every link's position out |
+| `src/ik.cpp` | Inverse kinematics: where the gripper should be in, joint angles out |
 | `src/jointmap.cpp` | Reads `joint_map.txt` |
 | `src/udp.cpp` | Non-blocking UDP receiver for the streamer's datagrams |
 | `src/renderer.cpp` | OpenGL 4.1 shaders and drawing: see "How it is drawn" |
-| `src/shapes.cpp` | Builds the platform and the ground plane |
+| `src/shapes.cpp` | Builds the platform, the ground plane and the ball that marks the gripper's target |
 | `src/ui.cpp` | The menu: rectangles, text and buttons drawn over the 3D view |
 | `src/process.cpp` | Starts and stops the streamer the menu asks for, and reads what it prints |
 | `src/png.cpp` | Writes screenshots |

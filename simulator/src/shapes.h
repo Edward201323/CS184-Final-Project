@@ -10,3 +10,6 @@ Mesh makeSlab(double width, double depth, double height, double cornerRadius, do
 
 // A flat square facing up, at z = 0, reaching `halfSize` metres from the origin each way.
 Mesh makeGround(double halfSize);
+
+// A ball of this radius, in metres, centred on the origin.
+Mesh makeSphere(double radius);

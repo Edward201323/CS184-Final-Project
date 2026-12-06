@@ -78,3 +78,22 @@ Mesh makeGround(double halfSize) {
     mesh.high = {s, s, 0};
     return mesh;
 }
+
+Mesh makeSphere(double radius) {
+    const double kPi = 3.14159265358979323846;
+    const int kRings = 16, kSlices = 32;  // bands from pole to pole, and wedges around
+    auto corner = [&](int ring, int slice) {
+        const double polar = kPi * ring / kRings, around = 2 * kPi * slice / kSlices;
+        const Vec3 outward{std::sin(polar) * std::cos(around), std::sin(polar) * std::sin(around), std::cos(polar)};
+        return Corner{outward * radius, outward};  // on a ball, the surface faces straight out from the centre
+    };
+    Mesh mesh;
+    for (int ring = 0; ring < kRings; ++ring) {
+        for (int slice = 0; slice < kSlices; ++slice) {
+            addQuad(mesh, corner(ring, slice), corner(ring + 1, slice), corner(ring + 1, slice + 1), corner(ring, slice + 1));
+        }
+    }
+    mesh.low = {-radius, -radius, -radius};
+    mesh.high = {radius, radius, radius};
+    return mesh;
+}

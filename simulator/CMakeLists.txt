@@ -19,6 +19,7 @@ get_filename_component(STREAMER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../streamer" AB
 
 add_executable(simulator
   src/main.cpp
+  src/ik.cpp
   src/jointmap.cpp
   src/kinematics.cpp
   src/png.cpp

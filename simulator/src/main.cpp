@@ -1,6 +1,7 @@
 // SO-101 Simulator: draws the arm and moves it with the joint
 // angles that arrive on the streamer's UDP socket.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -17,6 +18,7 @@
 
 #include <GLFW/glfw3.h>
 
+#include "ik.h"
 #include "jointmap.h"
 #include "kinematics.h"
 #include "math3d.h"
@@ -49,6 +51,7 @@ struct Options {
     std::vector<std::pair<double, double>> clicks;  // --click X Y: pretend mouse clicks, for testing the menu
     double scroll = 0;        // --scroll N: pretend the wheel was turned this many notches over the list
     std::string type;         // --type TEXT: pretend this was typed, then Enter, after the pretend clicks
+    std::vector<std::array<double, 4>> drags;  // --drag X0 Y0 X1 Y1: pretend drags of the mouse, after the pretend clicks
     std::string press;        // --press KEYS: pretend these shortcut keys were pressed, after the pretend clicks
     std::string frameLog;     // --frame-log FILE: write every frame's timing to this file
     std::string screenshots;  // --screenshots DIR: where the P key saves its pictures
@@ -61,6 +64,7 @@ struct Options {
     bool placed = false;       // --camera given
     double camera[7] = {};     // eye x y z, looked-at point x y z, vertical field of view in degrees
     bool dumpFk = false;
+    int checkIk = 0;           // --check-ik N: try the inverse kinematics on N random poses and quit
 };
 
 const char* const kUsage =
@@ -85,14 +89,19 @@ const char* const kUsage =
     "                           Shift with the left arrow. For testing the menu\n"
     "  --scroll N               pretend the mouse wheel was turned N notches over the list of recordings\n"
     "                           (negative scrolls down). For testing the menu\n"
+    "  --drag X0 Y0 X1 Y1       pretend the mouse was pressed at the first point, dragged to the second over a\n"
+    "                           second or so, and let go; may be given several times. Comes after the pretend\n"
+    "                           clicks. For testing the gripper target\n"
     "  --press KEYS             pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend\n"
-    "                           clicks are done: r 1 2 3 p and the space as themselves, P for Shift-P,\n"
+    "                           clicks and drags are done: r 1 2 3 p and the space as themselves, P for Shift-P,\n"
     "                           \"<\" for Delete, \"!\" for Enter, \"~\" for Esc. For testing the menu\n"
     "  --frame-log FILE.csv     write one line per frame: when it started, how long it lasted, how long the\n"
     "                           program worked on it, and the age of the sample it drew\n"
     "  --screenshots DIR        where the P key saves its pictures (default: screenshots/ in the project folder)\n"
     "  --streamer DIR           folder holding stream_angles.py, drive_arm.py and recordings/\n"
     "  --dump-fk                print every link's transform for the pose and quit (no window)\n"
+    "  --check-ik N             try the inverse kinematics on N random poses, say how close it gets, and quit\n"
+    "                           (no window)\n"
     "  --urdf FILE              robot description to load\n"
     "  --joint-map FILE         table matching measured values to the model's joints (default simulator/joint_map.txt)\n";
 
@@ -117,6 +126,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.after = std::atof(argv[++i]);
         } else if (flag == "--dump-fk") {
             options.dumpFk = true;
+        } else if (flag == "--check-ik" && left >= 1) {
+            options.checkIk = std::atoi(argv[++i]);
         } else if (flag == "--urdf" && left >= 1) {
             options.urdf = argv[++i];
         } else if (flag == "--joint-map" && left >= 1) {
@@ -130,6 +141,10 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.clicks.push_back({x, std::atof(argv[++i])});
         } else if (flag == "--type" && left >= 1) {
             options.type = argv[++i];
+        } else if (flag == "--drag" && left >= 4) {
+            std::array<double, 4> drag{};
+            for (double& value : drag) value = std::atof(argv[++i]);
+            options.drags.push_back(drag);
         } else if (flag == "--press" && left >= 1) {
             options.press = argv[++i];
         } else if (flag == "--frame-log" && left >= 1) {
@@ -297,6 +312,102 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Inverse kinematics moves the point between the gripper's jaws, which
+    // the URDF marks with a link of its own, by turning the four joints that
+    // carry it about. Wrist roll only spins the gripper on the spot, and the
+    // sixth joint is the jaw, so neither is the solver's to turn.
+    int tipLink = -1;
+    for (size_t i = 0; i < robot.links.size(); ++i) {
+        if (robot.links[i].name == "gripper_frame_link") tipLink = static_cast<int>(i);
+    }
+    const int kIkJoints = 4;  // shoulder pan, shoulder lift, elbow flex, wrist flex: the first four streamed values
+
+    if (options.checkIk > 0) {
+        if (tipLink < 0) {
+            std::fprintf(stderr, "%s has no link named gripper_frame_link to aim with.\n", options.urdf.c_str());
+            return 1;
+        }
+        // A target that can certainly be reached is one the arm is already at: put
+        // the arm in a random pose, note where the gripper is, move the arm to
+        // another random pose, and ask for the first place back.
+        std::vector<IkJoint> chain;
+        for (int k = 0; k < kIkJoints; ++k) {
+            const Joint& joint = robot.joints[maps[k].joint];
+            chain.push_back({maps[k].joint, joint.lower, joint.upper});
+        }
+        unsigned long long state = 184;  // the same poses every run
+        auto random01 = [&]() {
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            return static_cast<double>(state >> 11) / 9007199254740992.0;
+        };
+        auto randomPose = [&]() {
+            std::vector<double> values(robot.joints.size(), 0.0);
+            for (const IkJoint& j : chain) values[j.joint] = j.lower + random01() * (j.upper - j.lower);
+            return values;
+        };
+        auto tipOf = [&](const std::vector<double>& values) {
+            const Mat4 tip = forwardKinematics(robot, values)[tipLink];
+            return Vec3{tip.at(0, 3), tip.at(1, 3), tip.at(2, 3)};
+        };
+        auto insideLimits = [&](const std::vector<double>& values) {
+            for (const IkJoint& j : chain) {
+                if (values[j.joint] < j.lower - 1e-9 || values[j.joint] > j.upper + 1e-9) return false;
+            }
+            return true;
+        };
+        const int trials = options.checkIk;
+
+        // 1. Following a target as it moves, which is what dragging it is. The
+        // target travels along a path the arm can certainly follow: the path
+        // the gripper takes when the joints go steadily from one random pose to
+        // another, cut into steps of a few millimetres. The solver gets a few
+        // steps for each, as it does for each frame, and never sees the joint
+        // values the path was made from.
+        int followed = 0;
+        double worstOnPath = 0;
+        for (int trial = 0; trial < trials; ++trial) {
+            const std::vector<double> from = randomPose(), to = randomPose();
+            std::vector<double> values = from, along = from;
+            double worstHere = 0;
+            const int steps = 400;
+            for (int step = 1; step <= steps; ++step) {
+                for (const IkJoint& j : chain) along[j.joint] = from[j.joint] + (to[j.joint] - from[j.joint]) * step / steps;
+                worstHere = std::max(worstHere, solveIk(robot, values, chain, tipLink, tipOf(along), 12));
+                if (!insideLimits(values)) {
+                    std::fprintf(stderr, "A joint was left outside its limits.\n");
+                    return 1;
+                }
+            }
+            if (worstHere < 1e-3) ++followed;
+            worstOnPath = std::max(worstOnPath, worstHere);
+        }
+        std::printf("Inverse kinematics, %d random trials of each kind. No joint ever left its limits.\n", trials);
+        std::printf("  Following a moving target: stayed within 1 mm all the way in %d (%.1f%%); furthest behind %.1f mm\n",
+                    followed, 100.0 * followed / trials, worstOnPath * 1000);
+
+        // 2. A target far from where the arm is, in one go: harder, because the
+        // solver only ever improves on the shape it starts in and can run a
+        // joint into its limit on the way. Trying from other starting shapes
+        // as well is what the menu does when a drag is let go short of its target.
+        int solved = 0, solvedAnywhere = 0;
+        for (int trial = 0; trial < trials; ++trial) {
+            const Vec3 target = tipOf(randomPose());
+            const std::vector<double> start = randomPose();
+            std::vector<double> values = start;
+            if (solveIk(robot, values, chain, tipLink, target, 300) < 1e-3) ++solved;
+            std::vector<double> again = start;
+            if (solveIkAnywhere(robot, again, chain, tipLink, target) < 1e-3) ++solvedAnywhere;
+            if (!insideLimits(values) || !insideLimits(again)) {
+                std::fprintf(stderr, "A joint was left outside its limits.\n");
+                return 1;
+            }
+        }
+        std::printf("  Jumping to a far-off target: within 1 mm in %d (%.1f%%) from the starting shape alone,\n"
+                    "  and in %d (%.1f%%) when other starting shapes are tried as well\n",
+                    solved, 100.0 * solved / trials, solvedAnywhere, 100.0 * solvedAnywhere / trials);
+        return followed >= 0.9 * trials && solvedAnywhere >= 0.98 * trials ? 0 : 1;
+    }
+
     // Read every mesh once, however many links use it.
     std::map<std::string, Mesh> meshFiles;
     size_t triangles = 0, parts = 0;
@@ -405,6 +516,12 @@ int main(int argc, char** argv) {
     ground.material.grid = true;
     ground.castsShadow = false;
 
+    // The ball that marks where the gripper is wanted, for the inverse kinematics.
+    const double kMarkerRadius = 0.011;
+    DrawItem marker;
+    marker.mesh = renderer.addMesh(makeSphere(kMarkerRadius));
+    marker.material.roughness = 0.35;
+
     // The camera starts a metre from a point a little above the base, looking
     // at it, and is then free to move. The world is Z-up, in metres.
     Scene scene;
@@ -443,6 +560,37 @@ int main(int argc, char** argv) {
         if (view == kFront) lookFrom(0, 12);    // from in front of the arm, looking back at it
         if (view == kSide) lookFrom(-90, 12);   // from its right-hand side: the arm reaches towards the right of the picture
         if (view == kTop) lookFrom(-90, 89);    // from straight above, the same way up as the side view
+    };
+
+    // Between the 3D view and the world, for picking things up with the mouse.
+    // `viewWidth` and `viewHeight` are the view's size in window points; it
+    // starts at the window's top left corner.
+    struct CameraAxes {
+        Vec3 forward, right, up;
+    };
+    auto cameraAxes = [&]() {
+        const Vec3 forward{std::cos(pitch) * std::cos(heading), std::cos(pitch) * std::sin(heading), std::sin(pitch)};
+        const Vec3 right{std::sin(heading), -std::cos(heading), 0};
+        return CameraAxes{forward, right, cross(right, forward)};
+    };
+    // The direction, from the camera, of whatever is drawn at this point of the view.
+    auto rayThrough = [&](double px, double py, double viewWidth, double viewHeight) {
+        const CameraAxes axes = cameraAxes();
+        const double reach = std::tan(scene.verticalFov / 2);
+        const double across = (2 * px / viewWidth - 1) * reach * viewWidth / viewHeight, upwards = (1 - 2 * py / viewHeight) * reach;
+        return normalize(axes.forward + axes.right * across + axes.up * upwards);
+    };
+    // Where in the view a point of the world is drawn, and how far in front of
+    // the camera it is. False if it is behind the camera.
+    auto toView = [&](Vec3 point, double viewWidth, double viewHeight, double& px, double& py, double& depth) {
+        const CameraAxes axes = cameraAxes();
+        const Vec3 from = point - scene.eye;
+        depth = dot(from, axes.forward);
+        if (depth < 0.03) return false;
+        const double reach = std::tan(scene.verticalFov / 2);
+        px = (dot(from, axes.right) / (depth * reach * viewWidth / viewHeight) + 1) / 2 * viewWidth;
+        py = (1 - dot(from, axes.up) / (depth * reach)) / 2 * viewHeight;
+        return true;
     };
 
     // Pictures the P key saves go in one folder, named by the time they were taken.
@@ -552,6 +700,52 @@ int main(int argc, char** argv) {
     double sliderLow[6] = {}, sliderHigh[6] = {}, sliderGoal[6] = {};  // in a sample's units
     std::string armStatus, armProblem, armVoltage;
     auto motorsOn = [&]() { return source == Source::Edit || source == Source::ArmPlayback; };
+    // Sends the pose the sliders show to the script that moves the arm, real or pretend.
+    auto sendGoal = [&]() {
+        char line[160];
+        std::snprintf(line, sizeof line, "%.5f %.5f %.5f %.5f %.5f %.5f\n", sliderGoal[0], sliderGoal[1], sliderGoal[2],
+                      sliderGoal[3], sliderGoal[4], sliderGoal[5]);
+        streamer.send(line);
+    };
+
+    // Inverse kinematics, for the pretend arm the sliders move: a ball marks
+    // where the gripper is wanted. Dragging it in the 3D view works out the
+    // joint angles that put the gripper there, and those become the sliders'
+    // pose, which goes to the same script by the same pipe as if the sliders
+    // had been moved by hand.
+    bool poseByIk = false;       // Pose was started with "Move the gripper", not "Edit servos"
+    Vec3 ikTarget;               // where the ball is, in the world
+    Vec3 ikGrabOffset;           // from the point of the ball's plane under the pointer to the ball's centre
+    bool ikGrabbed = false;      // the ball is being dragged
+    bool ikHover = false;        // the pointer is on it
+    bool ikShown = false;        // it is on screen this frame
+    double ikMiss = 0;           // metres between the ball and the nearest the gripper can get to it
+    // The pose the sliders ask for, as the model's joint values.
+    auto goalAsModel = [&]() {
+        std::vector<double> values(robot.joints.size(), 0.0);
+        for (int k = 0; k < 6; ++k) values[maps[k].joint] = maps[k].offset + maps[k].scale * sliderGoal[k];
+        return values;
+    };
+    // The joints the solver may turn, each kept inside what its slider allows.
+    auto ikChain = [&]() {
+        std::vector<IkJoint> chain;
+        for (int k = 0; k < kIkJoints; ++k) {
+            const double a = maps[k].offset + maps[k].scale * sliderLow[k], b = maps[k].offset + maps[k].scale * sliderHigh[k];
+            chain.push_back({maps[k].joint, std::min(a, b), std::max(a, b)});
+        }
+        return chain;
+    };
+    // Takes the solver's answer as the sliders' pose and sends it on, if it is a new one.
+    auto adoptGoal = [&](const std::vector<double>& values) {
+        bool changed = false;
+        for (int k = 0; k < kIkJoints; ++k) {
+            double wanted = (values[maps[k].joint] - maps[k].offset) / maps[k].scale;
+            wanted = std::min(std::max(wanted, sliderLow[k]), sliderHigh[k]);
+            changed = changed || std::fabs(wanted - sliderGoal[k]) > 1e-6;
+            sliderGoal[k] = wanted;
+        }
+        if (changed) sendGoal();
+    };
 
     auto start = [&](Source kind, const std::string& name, const std::vector<std::string>& command) {
         notice.clear();
@@ -697,7 +891,8 @@ int main(int argc, char** argv) {
         shortcuts.swap(g_shortcuts);
         // --press: as if these had been pressed, one every 1.5 seconds after the last pretend click.
         static size_t pressesDone = 0;
-        if (pressesDone < options.press.size() && frameStart - started >= 1.0 + 1.5 * (options.clicks.size() + pressesDone)) {
+        if (pressesDone < options.press.size() &&
+            frameStart - started >= 1.0 + 1.5 * (options.clicks.size() + pressesDone) + 2.0 * options.drags.size()) {
             const char c = options.press[pressesDone++];
             const std::map<char, int> keys = {{'r', GLFW_KEY_R}, {'1', GLFW_KEY_1}, {'2', GLFW_KEY_2},      {'3', GLFW_KEY_3},
                                               {'p', GLFW_KEY_P}, {'P', GLFW_KEY_P}, {' ', GLFW_KEY_SPACE},  {'<', GLFW_KEY_DELETE},
@@ -721,9 +916,21 @@ int main(int argc, char** argv) {
         // the menu, and stays the menu's until the button comes up.
         double x = 0, y = 0;
         glfwGetCursorPos(window, &x, &y);
-        const bool held = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+        bool held = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
         int windowWidth = 1, windowHeight = 1;
         glfwGetWindowSize(window, &windowWidth, &windowHeight);
+        // --drag: as if the mouse were pressed at one point, moved to another over 1.2 seconds and let go.
+        const double afterClicks = 1.0 + 1.5 * options.clicks.size();
+        for (size_t k = 0; k < options.drags.size(); ++k) {
+            const double since = frameStart - started - (afterClicks + 2.0 * k);
+            if (since >= 0 && since < 1.3) {
+                const std::array<double, 4>& drag = options.drags[k];
+                const double along = std::min(since / 1.2, 1.0);
+                x = drag[0] + (drag[2] - drag[0]) * along, y = drag[1] + (drag[3] - drag[1]) * along;
+                held = true;
+            }
+        }
+        const bool pressedNow = held && !wasHeld;
         auto onMenu = [&](double px, double) { return menuShown && px >= windowWidth - kPanelWidth; };
         bool clicked = false;
         if (held && !wasHeld && onMenu(x, y)) clicked = menuHolds = true;
@@ -743,7 +950,30 @@ int main(int argc, char** argv) {
         // button is down the pointer is hidden and held in place, so it
         // neither moves across the screen nor runs into its edge, and it
         // comes back where it was on release.
-        const bool turning = held && !menuHolds;
+        // The ball that marks where the gripper is wanted: a press that starts
+        // on it picks it up, and it is held until the button comes up.
+        const double viewPoints = menuShown ? windowWidth - kPanelWidth : windowWidth;  // the 3D view's width
+        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && (source == Source::Pose || source == Source::Compose);
+        const bool ikLetGo = ikGrabbed && (!held || !ikOn);
+        if (ikLetGo) ikGrabbed = false;
+        ikHover = false;
+        if (ikOn && ikShown && !onMenu(x, y) && !dragging) {
+            double ballX = 0, ballY = 0, depth = 0;
+            if (toView(ikTarget, viewPoints, windowHeight, ballX, ballY, depth)) {
+                // Its size on screen, and a little more: easier to hit than to miss.
+                const double radius = kMarkerRadius / (depth * std::tan(scene.verticalFov / 2)) * windowHeight / 2;
+                const double grabWithin = std::max(14.0, 1.6 * radius);
+                ikHover = (x - ballX) * (x - ballX) + (y - ballY) * (y - ballY) <= grabWithin * grabWithin;
+                if (ikHover && pressedNow) {
+                    ikGrabbed = true;
+                    // Dragging moves it in the plane that faces the camera. Remember where in
+                    // that plane the pointer took hold, so the ball does not jump to the pointer.
+                    const Vec3 forward = cameraAxes().forward, ray = rayThrough(x, y, viewPoints, windowHeight);
+                    ikGrabOffset = ikTarget - (scene.eye + ray * (dot(ikTarget - scene.eye, forward) / dot(ray, forward)));
+                }
+            }
+        }
+        const bool turning = held && !menuHolds && !ikGrabbed;
         if (turning != dragging) {
             glfwSetInputMode(window, GLFW_CURSOR, turning ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
             glfwGetCursorPos(window, &x, &y);  // start measuring the drag from here
@@ -786,10 +1016,51 @@ int main(int argc, char** argv) {
             ++fresh;
         }
 
+        ikShown = false;
+        if (ikOn) {
+            const std::vector<IkJoint> chain = ikChain();
+            std::vector<double> goal = goalAsModel();
+            auto tipOf = [&](const std::vector<double>& values) {
+                const Mat4 tip = forwardKinematics(robot, values)[tipLink];
+                return Vec3{tip.at(0, 3), tip.at(1, 3), tip.at(2, 3)};
+            };
+            if (ikGrabbed) {
+                // The ball follows the pointer across the plane that faces the camera,
+                // and the wheel pushes it away or pulls it nearer.
+                const Vec3 ray = rayThrough(x, y, viewPoints, windowHeight);
+                const Vec3 held3d = ikTarget - ikGrabOffset;  // the point of that plane the pointer has hold of
+                ikTarget = scene.eye + ray * (dot(held3d - scene.eye, facing) / dot(ray, facing)) + ikGrabOffset;
+                ikTarget = ikTarget + facing * (g_scrolled * 0.01);
+                g_scrolled = 0;
+                ikTarget.z = std::max(ikTarget.z, floorZ + 0.005);  // not through the platform
+                // From the pose the sliders already ask for, a few steps towards the ball. The
+                // ball has moved only a little since the last frame, so a few are enough.
+                ikMiss = solveIk(robot, goal, chain, tipLink, ikTarget, 20);
+                adoptGoal(goal);
+            } else {
+                if (ikLetGo && ikMiss > 0.003) {
+                    // Let go with the gripper short of the ball: the arm may be able to get
+                    // there in a different shape from the one it was dragged into. Try for one.
+                    if (solveIkAnywhere(robot, goal, chain, tipLink, ikTarget) < 0.003) adoptGoal(goal);
+                    goal = goalAsModel();
+                }
+                // Left alone, the ball sits where the sliders' pose puts the gripper.
+                ikTarget = tipOf(goal);
+                ikMiss = 0;
+            }
+            ikShown = true;
+        }
+
         const std::vector<Mat4> world = forwardKinematics(robot, jointValues);
         items.clear();
         items.push_back(ground);
         items.push_back(platform);
+        if (ikShown) {
+            // Orange; brighter under the pointer or in hand; red while the gripper cannot reach it.
+            marker.material.color = ikMiss > 0.003 ? Vec3{0.86, 0.16, 0.12} : ikGrabbed || ikHover ? Vec3{1.0, 0.66, 0.22} : Vec3{0.96, 0.45, 0.10};
+            marker.model = translation(ikTarget);
+            items.push_back(marker);
+        }
         for (const Part& part : partsToDraw) {
             items.push_back({part.mesh, world[part.link] * part.origin, part.material, true});
         }
@@ -1026,7 +1297,8 @@ int main(int argc, char** argv) {
                 status = "Recording " + playing + ", " + seconds + ". The sliders move the arm on screen; the real arm is"
                          " not touched.";
             } else if (source == Source::Pose) {
-                status = "Edit servos, on screen only. The sliders move the arm on screen; the real arm is not touched.";
+                status = poseByIk ? "Move the gripper, on screen only. Drag the orange ball; the real arm is not touched."
+                                  : "Edit servos, on screen only. The sliders move the arm on screen; the real arm is not touched.";
             } else if (!notice.empty()) {
                 status = notice;
                 warn = noticeIsError;
@@ -1085,13 +1357,28 @@ int main(int argc, char** argv) {
                     }
                     at += 26;
                 }
-                if (moved) {
-                    char line[160];
-                    std::snprintf(line, sizeof line, "%.5f %.5f %.5f %.5f %.5f %.5f\n", sliderGoal[0], sliderGoal[1],
-                                  sliderGoal[2], sliderGoal[3], sliderGoal[4], sliderGoal[5]);
-                    streamer.send(line);
-                }
+                if (moved) sendGoal();
                 at += 6;
+            };
+            // Under the sliders, for the pretend arm: where the ball that the gripper follows is.
+            auto drawTarget = [&]() {
+                if (!ikShown) return;
+                heading("Gripper target");
+                const double rowTop = at + (22 - 12 * 1.36) / 2;
+                char place[64];
+                std::snprintf(place, sizeof place, "x %.1f  y %.1f  z %.1f cm", ikTarget.x * 100, ikTarget.y * 100, ikTarget.z * 100);
+                ui.text(left + pad + 2, rowTop, "Position", 12, theme::label);
+                ui.text(left + pad + 76, rowTop, place, 12, white);
+                at += 24;
+                char reach[48] = "on target";
+                if (ikMiss > 0.003) std::snprintf(reach, sizeof reach, "%.1f cm out of reach", ikMiss * 100);
+                ui.text(left + pad + 2, at + (22 - 12 * 1.36) / 2, "Reach", 12, theme::label);
+                ui.text(left + pad + 76, at + (22 - 12 * 1.36) / 2, reach, 12, ikMiss > 0.003 ? theme::warning : white);
+                at += 28;
+                at += ui.paragraph(left + pad + 2, at, inner - 2 * pad - 4,
+                                   "Drag the orange ball at the gripper in the 3D view: the arm works out its own joint"
+                                   " angles (inverse kinematics). Scroll while dragging to push it away or pull it nearer.",
+                                   11, theme::faint) + 10;
             };
             // A full-width button, and a pair sharing the width.
             auto wide = [&](const std::string& words, bool active = false) {
@@ -1142,10 +1429,12 @@ int main(int argc, char** argv) {
                 if (wide("Stop and save")) streamer.stop();
             } else if (source == Source::Compose) {
                 if (haveRanges) drawSliders();
+                drawTarget();
                 // Told to finish, the script adds the way back to rest and saves by itself.
                 if (wide("Stop and save")) streamer.send("q\n");
             } else if (source == Source::Pose) {
                 if (haveRanges) drawSliders();
+                drawTarget();
                 // Told to finish, the script takes the pretend arm back to rest and stops by itself.
                 if (wide("Done: back to rest")) streamer.send("q\n");
             } else if (page == Page::NewRecording) {
@@ -1319,11 +1608,19 @@ int main(int argc, char** argv) {
                         if (editRealArm) {
                             page = Page::ConfirmEdit;
                         } else {
+                            poseByIk = false;
                             startSource(Source::Pose, "");
                         }
                     }
                     ui.toggle(left + pad, at, inner - 2 * pad, "Move the real arm", editRealArm, source == Source::None);
                     at += 28;
+                    // Inverse kinematics: a ball at the gripper to drag about, and the arm
+                    // on screen follows it. The same sliders, worked by the solver; the real arm is never moved.
+                    if (wide("Move the gripper")) {
+                        poseByIk = true;
+                        startSource(Source::Pose, "");
+                    }
+                    at += 2;
                 } else {
                     at += 28;
                 }
@@ -1409,7 +1706,7 @@ int main(int argc, char** argv) {
             if (source == Source::Recording) following = (playPaused ? "Paused " : "Playing ") + playing;
             if (source == Source::Record || source == Source::Compose) following = "Recording " + playing;
             if (source == Source::Edit) following = "Edit servos";
-            if (source == Source::Pose) following = "Edit servos, on screen";
+            if (source == Source::Pose) following = poseByIk ? "Move the gripper" : "Edit servos, on screen";
             if (source == Source::ArmPlayback) following = "Playing " + playing + " on the arm";
             double chipLeft = 10;
             std::vector<std::string> chips = {"Perspective", following};
@@ -1431,6 +1728,16 @@ int main(int argc, char** argv) {
                     const double textLeft = panelX - 14 - ui.textWidth(words[i], 12);
                     ui.text(textLeft + 1, 12 + i * 17 + 1, words[i], 12, {0, 0, 0, 0.55f});  // a shadow, to read over a bright sky
                     ui.text(textLeft, 12 + i * 17, words[i], 12, white);
+                }
+            }
+            // From the gripper on screen to the ball, while they are apart: the arm is
+            // on its way there, or, in amber, cannot get there.
+            if (ikShown) {
+                const Vec3 tip{world[tipLink].at(0, 3), world[tipLink].at(1, 3), world[tipLink].at(2, 3)};
+                double fromX = 0, fromY = 0, toX = 0, toY = 0, depth = 0;
+                if (length(ikTarget - tip) > 0.004 && toView(tip, panelX, windowHeight, fromX, fromY, depth) &&
+                    toView(ikTarget, panelX, windowHeight, toX, toY, depth) && toX < panelX && fromX < panelX) {
+                    ui.line(fromX, fromY, toX, toY, 1.5, ikMiss > 0.003 ? theme::warning : Color{1, 1, 1, 0.7f});
                 }
             }
             // Bottom middle, while a recording plays: how far through it is.
