@@ -69,6 +69,9 @@ class FakeSocket:
 class FakeBus:
     """Six servos that chase their goals at up to 250 degrees/s while torque is on.
 
+    `wall` is (joint index, highest tick it can reach). With `wall_from`, a
+    clock time, the wall is only there from then on; with `wall_until`, a
+    function, only until that function says so.
     `silent` is a (from, to) span of clock time in which nothing answers.
     `reboot_at` is a time at which every servo restarts, as in a power dip:
     torque goes off and stays off.
@@ -82,6 +85,7 @@ class FakeBus:
         self.torque_ever = self.rebooted = False
         self.updated = 0.0
         self.wall = wall  # (joint index, highest tick it can reach), or None
+        self.wall_from, self.wall_until = 0.0, None
         self.silent, self.reboot_at = silent, reboot_at
         self.sent = []  # every pose commanded with sync_write
         self.readings = []  # (clock time, ticks) for every position reading that was answered
@@ -101,7 +105,7 @@ class FakeBus:
         for i in self.stiff:
             cap = 250 * DEG * dt
             self.position[i] += max(-cap, min(cap, (self.goal[i] - self.position[i]) * min(1, 25 * dt)))
-            if self.wall and self.wall[0] == i:
+            if self.wall and self.wall[0] == i and self.clock.t >= self.wall_from and not (self.wall_until and self.wall_until()):
                 self.position[i] = min(self.position[i], self.wall[1])
 
     def _answer(self):
@@ -204,9 +208,11 @@ def check_datagrams(bus):
 
 
 def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reboot_at=None, stays_stiff=False,
-        broken_socket=False, from_anywhere=False):
+        broken_socket=False, from_anywhere=False, wall_from=0.0, wall_until=None):
+    """Play `samples` on a simulated arm. `wall_until` is a phrase: the wall goes once the script has printed it."""
     clock = Clock()
     bus = FakeBus(clock, start, wall, silent, reboot_at)
+    bus.wall_from = wall_from
     P.time = clock
     P.socket = wire = FakeSocket(broken_socket)  # so no test sends anything to a simulator that is running
     bus.datagrams = wire.datagrams
@@ -214,6 +220,8 @@ def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reb
     for t in ctrl_c_at:
         clock.events.append((t, lambda: signal.raise_signal(signal.SIGINT)))
     output = io.StringIO()
+    if wall_until:
+        bus.wall_until = lambda: wall_until in output.getvalue()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
         code = P.play(bus, CAL, samples, speed, from_anywhere=from_anywhere)
     bus.output = output.getvalue()
@@ -283,6 +291,20 @@ def main():
     bus, code, clock = run("C. Ctrl-C after 4 s", REST, rec, ctrl_c_at=[4.0])
     assert code == 1 and off_rest(bus) <= 2
     assert max(steps_of(bus.sent)) <= P.step_for(P.PLAY_SPEED) + 3 * DEG
+    # Stopped early, it folds straight to rest: it must not play the recording backwards to get there.
+    played = next(k for k, pose in enumerate(bus.sent) if pose != track[k + 1])  # goals sent before it stopped
+    home = bus.sent[played:]
+    arrived = next(k for k, pose in enumerate(home) if pose == REST)
+    turns = [
+        joint
+        for k, joint in enumerate(JOINTS)
+        if len({P.side(b[k], a[k]) for a, b in zip(home, home[1:])} - {0}) > 1
+    ]
+    print(f"    stopped {played / 60:.1f} s in; straight home in {arrived / 60:.1f} s at up to {speed_of(max(steps_of(home))):.0f} deg/s")
+    assert "Stopping early" in bus.output and "Back at rest." in bus.output
+    assert not turns, f"{turns} turned round on the way home: it is retracing the recording"
+    assert max(steps_of(home)) <= P.step_for(P.FOLD_SPEED) + 1, "went home too fast"
+    assert arrived / 60 < 6, "took too long to get home"
 
     bus, code, clock = run("D. Ctrl-C after 4 s and again at 4.5 s", REST, rec, ctrl_c_at=[4.0, 4.5])
     assert code == 1 and clock.t < 4.6 and off_rest(bus) > 50, "second Ctrl-C must let go at once"
@@ -347,6 +369,22 @@ def main():
     assert len(volts) >= clock.t and all(len(words) == 3 and float(words[1]) > 0 for words in volts)
     assert places == sorted(places) and places[0][0] < 0.6 and all(total == round(length, 2) for _, total in places)
     assert length - places[-1][0] < 1, "the last place reported should be near the end of the recording"
+
+    # Stopped early with something in the straight way home: after three tries it goes back the way it came.
+    ELBOW = JOINTS.index("elbow_flex")
+    bus, code, clock = run("O. Ctrl-C after 4 s, and the straight way to rest is shut", REST, rec, ctrl_c_at=[4.0],
+                           wall=(ELBOW, 2000), wall_from=3.5, wall_until="the way it came instead")
+    assert code == 1 and off_rest(bus) <= 2, "must still get back to rest"
+    assert bus.output.count("Slow going back to rest") == P.RETURN_TRIES - 1, "should try the straight way three times"
+    assert "Could not go straight back to rest" in bus.output and "Back at rest." in bus.output
+    retraced = bus.sent[next(k for k, pose in enumerate(bus.sent) if pose != track[k + 1]):]
+    assert len({P.side(b[0], a[0]) for a, b in zip(retraced, retraced[1:])} - {0}) > 1, "should have retraced the recording"
+
+    # The same, with the way it came shut too: nothing else to try, so it says so and lets go.
+    bus, code, clock = run("P. Ctrl-C after 4 s, and every way to rest is shut", REST, rec, ctrl_c_at=[4.0],
+                           wall=(ELBOW, 2000), wall_from=3.5)
+    assert code == 1 and off_rest(bus) > 50 and "Could not get back to rest" in bus.output
+    assert "Back at rest." not in bus.output, "must not say it is at rest when it is not"
 
     print("\nAll simulated-arm checks passed.")
 

@@ -3,14 +3,15 @@
     python submission-videos/make_video.py                # draft with captions
     python submission-videos/make_video.py --no-captions  # once the voices are in
 
-It writes videos/final_video.mp4 (1920 x 1080, 1:35). Anything missing gets a
+It writes videos/final_video.mp4 (1920 x 1080, 1:27). Anything missing gets a
 stand-in with a red "STAND-IN" tag, so a draft can always be made:
 
-  footage/0.00-0.12.mov (or .mp4)   the real arm moved by hand with the screen in shot
-  footage/0.12-0.27_*.jpg           build photos, shown in name order (any number)
-  footage/1.25-1.35.jpg             a level side photo of the real arm at rest
+  footage/0.00-0.27.mov (or .mp4)   27 seconds, the real arm and the simulator side by side:
+                                    first moved by hand with the screen following (to 0:12),
+                                    then the simulator playing "showcase" on the real arm
+  footage/1.17-1.27.jpg             a level side photo of the real arm at rest (optional)
   voice/0.00.m4a, voice/0.12.m4a, voice/0.27.m4a, voice/0.39.m4a,
-  voice/0.52.m4a, voice/1.00.m4a, voice/1.10.m4a, voice/1.25.m4a
+  voice/0.52.m4a, voice/1.02.m4a, voice/1.17.m4a
                                     each speaker's line, named by when it starts
                                     (.m4a, .mp3, .wav, .mov and .mp4 all work)
 
@@ -36,16 +37,15 @@ PLAIN = "/System/Library/Fonts/Supplemental/Arial.ttf"
 # The script, from the Google Doc: when each line starts, how long it has, who says it.
 LINES = [
     (0, 12, "Rachael", "Hi! This is our SO-101 robot arm, and that's its twin on screen. Move the real one, and the other one follows in real time."),
-    (12, 15, "Edward", "We started with an empty repo and no robot, so we 3D printed an arm and assembled it from sourced parts. Libraries handle the window, XML parsing, and motor reads. The rest was written for this project."),
+    (12, 15, "Edward", "It works both ways: here the simulator is playing a recording on the real arm. We started with an empty repo and no robot, 3D printed the arm, and wrote everything past the window, XML parsing and motor reads ourselves."),
     (27, 12, "Kevin", "So how does it work? Our loader reads the arm's open URDF and meshes, then our forward kinematics turns six joint angles into where each link goes."),
     (39, 13, "Jacob", "Those angles come in 120 times a second over a local socket, so drawing never waits on the motors. Then the renderer adds physically based shading, soft shadows, and sky lighting."),
-    (52, 8, "Rachael", "You can also record a motion by hand, then play it back on screen with the same timing."),
-    (60, 10, "Edward", "Or just drag this ball, and inverse kinematics works out the joints. And no, the on-screen arm can't go through the table."),
-    (70, 15, "Kevin", "Now the numbers. Reading all six servos takes about a millisecond. We draw at 109 frames a second, and each reading is drawn about 5 milliseconds after it's taken, so there's no visible delay. And our forward kinematics matches a reference to under a nanometer."),
-    (85, 10, "Jacob", "The hardest part was the hardware: a weak power supply, and a model fitted from one photo. But graphics is more fun when you can touch it."),
+    (52, 10, "Edward", "Or just drag this ball, and inverse kinematics works out the joints. And no, the on-screen arm can't go through the table."),
+    (62, 15, "Kevin", "Now the numbers. Reading all six servos takes about a millisecond. We draw at 109 frames a second, and each reading is drawn about 5 milliseconds after it's taken, so there's no visible delay. And our forward kinematics matches a reference to under a nanometer."),
+    (77, 10, "Jacob", "The hardest part was the hardware: a weak power supply, and a model fitted from one photo. But graphics is more fun when you can touch it."),
 ]
-VOICE_NAMES = ["0.00", "0.12", "0.27", "0.39", "0.52", "1.00", "1.10", "1.25"]
-TOTAL = 95
+VOICE_NAMES = ["0.00", "0.12", "0.27", "0.39", "0.52", "1.02", "1.17"]
+TOTAL = 87
 
 
 def run(*args: str) -> None:
@@ -66,7 +66,7 @@ def encode(out: pathlib.Path, inputs: list[str], chain: str, seconds: float) -> 
 def fill(src, start, seconds, out, y=0.5, extra=""):
     """A clip scaled to cover the frame; `y` picks which part of its height is kept (0 top, 1 bottom)."""
     encode(out, ["-ss", f"{start}", "-i", str(src)],
-           f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}:(iw-{W})/2:(ih-{H})*{y}{extra}", seconds)
+           f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}:(iw-{W})/2:(ih-{H})*{y}{extra},tpad=stop_mode=clone:stop_duration=30", seconds)
 
 
 def fit(src, start, seconds, out):
@@ -162,24 +162,16 @@ def main() -> None:
 
     spare = HERE / "spare_full_demo_view_only.mp4"
 
-    # 0:00-0:12  the real arm and the screen together
-    shot = first("footage/0.00-0.12.*")
+    # 0:00-0:27  the real arm and the simulator side by side
+    shot = first("footage/0.00-0.27.*")
     if shot:
-        fill(shot, 0, 12, part("arm_and_screen"))
+        fill(shot, 0, 27, part("side_by_side"))
     else:
-        fill(spare, 8, 12, part("arm_and_screen"), y=0.25)
-        stand_ins.append((0, 12, "STAND-IN: the real arm with the screen goes here"))
-        missing.append("footage/0.00-0.12.mov   the real arm moved by hand with the screen in shot")
-
-    # 0:12-0:27  the build, then the rendered arm
-    photos = sorted(p for p in HERE.glob("footage/0.12-0.27*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".heic"))
-    if not photos:
-        photos = [HERE / "0.12-0.27_a_assembled_arm_photo.jpg"]
-        stand_ins.append((12, 9, "STAND-IN: build photos go here"))
-        missing.append("footage/0.12-0.27_1.jpg ... build photos (printed parts, servos and board, assembled arm)")
-    for i, photo in enumerate(photos):
-        still(photo, 9 / len(photos), part(f"build_{i}"))
-    fill(spare, 0, 6, part("arm_fades_in"), y=0.25, extra=f",fade=t=in:st=0:d=2.5:color={DARK}")
+        fill(spare, 8, 12, part("by_hand"), y=0.25)
+        fill(HERE / "0.12-0.27_stand_in_showcase_on_screen.mp4", 0, 15, part("showcase"), y=0.25)
+        stand_ins.append((0, 12, "STAND-IN: real arm moved by hand, beside the screen"))
+        stand_ins.append((12, 15, "STAND-IN: real arm playing showcase, beside the screen"))
+        missing.append("footage/0.00-0.27.mov   the real arm and the simulator side by side, 27 seconds")
 
     # 0:27-0:39  how it works
     still(HERE / "0.27-0.39_diagram.png", 12, part("diagram"))
@@ -188,32 +180,29 @@ def main() -> None:
     still(HERE / "0.39-0.52_a_diagram_reader_and_socket.png", 5, part("diagram_highlight"))
     fill(HERE / "0.39-0.52_b_closeup_materials_and_shadows.mp4", 4, 8, part("closeup"), y=0.8)
 
-    # 0:52-1:00  replay
-    fit(HERE / "0.52-1.00_replay_in_menu.mp4", 2, 8, part("replay"))
+    # 0:52-1:02  the gripper ball and the table
+    fit(HERE / "0.52-1.02_gripper_ball_then_table.mp4", 0, 10, part("ball"))
 
-    # 1:00-1:10  the gripper ball and the table
-    fit(HERE / "1.00-1.10_gripper_ball_then_table.mp4", 0, 10, part("ball"))
-
-    # 1:10-1:25  the numbers
+    # 1:02-1:17  the numbers
     if shot:
-        fill(shot, 12, 4, part("no_delay"))
-        still(HERE / "1.10-1.25_a_frame_time_plot.png", 5, part("plot"))
-        still(HERE / "1.10-1.25_b_numbers_card.png", 6, part("numbers"))
+        fill(shot, 3, 4, part("no_delay"))
+        still(HERE / "1.02-1.17_a_frame_time_plot.png", 5, part("plot"))
+        still(HERE / "1.02-1.17_b_numbers_card.png", 6, part("numbers"))
     else:
-        still(HERE / "1.10-1.25_a_frame_time_plot.png", 7, part("plot"))
-        still(HERE / "1.10-1.25_b_numbers_card.png", 8, part("numbers"))
+        still(HERE / "1.02-1.17_a_frame_time_plot.png", 7, part("plot"))
+        still(HERE / "1.02-1.17_b_numbers_card.png", 8, part("numbers"))
 
-    # 1:25-1:35  the arm at rest, then the names
-    render, side = HERE / "1.25-1.35_a_render_at_rest_home.jpg", first("footage/1.25-1.35.*")
+    # 1:17-1:27  the arm at rest, then the names
+    render, side = HERE / "1.17-1.27_a_render_at_rest_home.jpg", first("footage/1.17-1.27.*")
     if side:
-        side_by_side(side, HERE / "1.25-1.35_a_render_at_rest_side.jpg", 5, part("rest"))
+        side_by_side(side, HERE / "1.17-1.27_a_render_at_rest_side.jpg", 5, part("rest"))
     else:
         still(render, 5, part("rest"), cover=True, y=0.6)
-        missing.append("footage/1.25-1.35.jpg   a level side photo of the real arm at rest (optional: the render is shown alone)")
-    still(HERE / "1.25-1.35_b_names_card.png", 5, part("names"))
+        missing.append("footage/1.17-1.27.jpg   a level side photo of the real arm at rest (optional: the render is shown alone)")
+    still(HERE / "1.17-1.27_b_names_card.png", 5, part("names"))
 
     # The title (moved to the top of the frame, clear of the captions), the captions and the stand-in tags.
-    overlays = [(HERE / "0.00-0.12_title_overlay.png", 1.0, 11.5, -730)]
+    overlays = [(HERE / "0.00-0.27_title_overlay.png", 1.0, 9.0, -730)]
     if not args.no_captions:
         for start, seconds, speaker, text in LINES:
             pieces = chunks(text)
@@ -238,7 +227,7 @@ def main() -> None:
     last = "joined"
     for i, (picture, start, end, y) in enumerate(overlays, len(parts)):
         inputs += ["-loop", "1", "-framerate", f"{FPS}", "-t", f"{TOTAL}", "-i", str(picture)]
-        chain.append(f"[{last}][{i}:v]overlay=0:{y}:enable='between(t,{start:.2f},{end:.2f})'[v{i}]")
+        chain.append(f"[{last}][{i}:v]overlay=0:{y}:enable='gte(t,{start:.2f})*lt(t,{end:.2f})'[v{i}]")
         last = f"v{i}"
     chain.append(f"[{last}]fade=t=in:st=0:d=0.5,fade=t=out:st={TOTAL - 0.7}:d=0.7,format=yuv420p[v]")
 

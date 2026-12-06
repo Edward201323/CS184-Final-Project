@@ -10,15 +10,16 @@
 This DRIVES the servos. Start with the arm folded in its rest position, the
 space around it clear, and your hands off. The arm moves slowly to where the
 recording starts, plays it, then goes back to rest the way it came and only
-then lets go, so it never drops.
+then lets go, so it never drops. Stopped early, it does not play the recording
+backwards: it folds straight to rest from where it is.
 
 The simulator's menu can start this too ("Play on the real arm"); its buttons
 then stand in for the Enter and Ctrl-C keys described here.
 
-Ctrl-C at any time sends it back to rest early. A second Ctrl-C lets go of
+Ctrl-C at any time sends it straight back to rest. A second Ctrl-C lets go of
 the arm at once, wherever it is; use that if something is being squeezed. It
-also heads back by itself if a joint cannot follow, which means something is
-in its way.
+also heads back by itself, the way it came, if a joint cannot follow, which
+means something is in its way.
 
 Every position it reads from the arm is also sent to the streamer's socket, so
 the simulator shows where the arm really is while it plays. Nothing has to be
@@ -387,6 +388,35 @@ def glide(start: list[int], end: list[int], speed: float) -> list[list[int]]:
     ]
 
 
+def follow_patiently(driver: PatientDriver, path: list[list[int]], stop: StopRequests, doing: str) -> tuple[int, Blocked | None]:
+    """Send the arm along `path`, the goal waiting for it, and say how far it got.
+
+    Returns the index of the last pose sent and, if a joint got stuck and
+    stayed stuck after RETURN_TRIES tries, the reason; None if the whole path
+    was sent. `driver.patient` must be set. `doing` names the move in what is
+    printed. A second Ctrl-C raises KeyboardInterrupt.
+    """
+    sent = stuck = dropouts = 0
+    while sent < len(path) - 1:
+        if stop.presses >= 2:
+            raise KeyboardInterrupt
+        try:
+            driver.send(path[sent + 1])
+            sent += 1
+        except ConnectionError:
+            dropouts += 1
+            if dropouts > 2:
+                raise
+            driver.wait_for_contact()  # carry on if they still hold the arm
+        except Blocked as error:
+            stuck += 1
+            if stuck >= RETURN_TRIES:
+                return sent, error
+            print(f"Slow {doing}: {error}. Resting the motors, then trying again...", flush=True)
+            driver.relax()
+    return sent, None
+
+
 def fold_to_rest(driver: PatientDriver, start: list[int], calibration: dict, stop: StopRequests) -> list[int] | None:
     """Move the arm from `start`, wherever it was lying, to the rest position, and return that position.
 
@@ -400,28 +430,39 @@ def fold_to_rest(driver: PatientDriver, start: list[int], calibration: dict, sto
     path = [start] + glide(start, rest, FOLD_SPEED)
     was_patient, driver.patient = driver.patient, True
     try:
-        sent = stuck = dropouts = 0
-        while sent < len(path) - 1:
-            if stop.presses >= 2:
-                raise KeyboardInterrupt
-            try:
-                driver.send(path[sent + 1])
-                sent += 1
-            except ConnectionError:
-                dropouts += 1
-                if dropouts > 2:
-                    raise
-                driver.wait_for_contact()  # carry on if they still hold the arm
-            except Blocked as error:
-                stuck += 1
-                if stuck >= RETURN_TRIES:
-                    print(f"Could not fold the arm to rest: {error}. Putting it back where it was...", file=sys.stderr, flush=True)
-                    go_home(driver, path, sent, stop)
-                    return None
-                print(f"Slow folding to rest: {error}. Resting the motors, then trying again...", flush=True)
-                driver.relax()
+        sent, error = follow_patiently(driver, path, stop, "folding to rest")
+        if error:
+            print(f"Could not fold the arm to rest: {error}. Putting it back where it was...", file=sys.stderr, flush=True)
+            go_home(driver, path, sent, stop)
+            return None
         driver.settle(rest)
         return rest
+    finally:
+        driver.patient = was_patient
+
+
+def straight_home(driver: PatientDriver, home: list[int], stop: StopRequests) -> bool:
+    """Fold the arm straight from where it is to `home`, where it was lying at rest. True if it got there.
+
+    This is the way back when a recording is stopped part-way: retracing
+    what was played would carry on with the recording, backwards, before the
+    arm came to rest. Every joint glides there together, as in fold_to_rest(),
+    slowly and with the goal waiting for the arm. This path was never
+    travelled, so if a joint gets stuck on it and stays stuck, the arm is left
+    where it is, still held, and False is returned: the caller then takes it
+    back the way it came. A second Ctrl-C raises KeyboardInterrupt.
+    """
+    here = driver.read()  # where the arm really is, which may be behind where it was sent
+    driver.steps_behind = 0
+    path = [here] + glide(here, home, FOLD_SPEED)
+    was_patient, driver.patient = driver.patient, True
+    try:
+        _, error = follow_patiently(driver, path, stop, "going back to rest")
+        if error:
+            print(f"Could not go straight back to rest: {error}. Going back the way it came instead...", file=sys.stderr, flush=True)
+            return False
+        driver.settle(home)
+        return True
     finally:
         driver.patient = was_patient
 
@@ -513,6 +554,9 @@ def play(
 ) -> int:
     """Drive the arm through `samples` and back to rest. Returns 0 only if the whole recording played.
 
+    After the whole recording, or when a joint could not follow, the arm goes
+    back the way it came. Stopped early with Ctrl-C it folds straight to rest.
+
     The arm must be folded at rest to begin with. With `from_anywhere`, an arm
     that is not is folded to rest first instead of being refused.
     """
@@ -578,12 +622,14 @@ def play(
             bus.enable_torque(num_retry=RETRIES)
 
         sent = 0  # index of the last pose the arm was sent
+        asked_to_stop = False
         # How many poses come before the recording itself: the move to where it starts.
         lead = len(track) - 1 - math.ceil(offsets[-1] / speed * CONTROL_HZ)
         try:
             for index in range(1, len(track)):
                 if stop.presses:
                     print("\nStopping early.")
+                    asked_to_stop = True
                     break
                 driver.playing = (min(max(index - lead, 0) / CONTROL_HZ * speed, offsets[-1]), offsets[-1])
                 driver.send(track[index])
@@ -598,8 +644,13 @@ def play(
         driver.playing = None
 
         print("Going back to rest...")
+        # Asked to stop: straight there. Retracing would play the recording backwards first.
+        straight = asked_to_stop
         for tries_left in (2, 1, 0):
             try:
+                if straight and straight_home(driver, home, stop):
+                    break
+                straight = False  # not asked to stop, or the straight way is shut: back the way it came
                 go_home(driver, track, sent, stop)
                 break
             except ConnectionError:

@@ -80,7 +80,7 @@ a slow joint, and put back where it was lying if it gets stuck. It then:
 
 | To | Do |
 | --- | --- |
-| Stop early and go back to rest | Press Ctrl-C once |
+| Stop early and go back to rest | Press Ctrl-C once. The arm does not play the recording backwards: it folds straight to rest from where it is, slowly, every joint together. Only if something is in the way of that does it go back the way it came |
 | Let go of the arm at once, wherever it is | Press Ctrl-C twice. The arm drops; use it if something is being squeezed |
 
 It also heads back to rest by itself if a joint falls 15 degrees behind where
@@ -225,6 +225,6 @@ runs as fast as the code can loop.
 | `python streamer/test_replay_controls.py` | `replay --controls`: pause, resume, speed, loop, seek |
 | `python streamer/test_record_armed.py` | `record.py --armed` saves nothing before it is told to go, and leaves no file if it never is |
 | `python streamer/test_record_sliders.py` | The pretend arm's speed and acceleration limits, its range, the return to rest, `--no-save` and `--exact` |
-| `python streamer/test_play_on_arm.py` | `play_on_arm.py`, fourteen cases: a whole recording, Ctrl-C once and twice, a blocked joint, servos that go silent or restart, an arm not at rest, a dead socket, the reports to the menu |
+| `python streamer/test_play_on_arm.py` | `play_on_arm.py`, sixteen cases: a whole recording, Ctrl-C once and twice, the straight way home after Ctrl-C and what happens when it is shut, a blocked joint, servos that go silent or restart, an arm not at rest, a dead socket, the reports to the menu |
 | `python streamer/test_drive_arm.py` | `drive_arm.py`, seventeen cases of the same kind, with the simulator going away and a sagging supply |
 | `python streamer/test_demo.py` | The demonstration recording: starts and ends at rest, inside every joint's range and speed cap, clear of the table, and exactly what `make_demo.py` makes |

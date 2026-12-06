@@ -18,7 +18,7 @@ What runs, in order:
     replay controls       streamer/test_replay_controls.py: pause, resume, speed, loop, seek
     armed recording       streamer/test_record_armed.py: nothing is saved before "go"
     slider recording      streamer/test_record_sliders.py: the pretend arm's speed limits, range and return to rest
-    play on the arm       streamer/test_play_on_arm.py: fourteen cases on simulated servos
+    play on the arm       streamer/test_play_on_arm.py: sixteen cases on simulated servos
     drive the arm         streamer/test_drive_arm.py: seventeen cases on simulated servos
     demonstration         streamer/test_demo.py: the recording that comes with the project
     menu                  simulator/test_menu.py: every feature of the menu, in the real simulator
