@@ -20,13 +20,27 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 
 def main():
-    # One step never moves a joint faster than the cap, and stops exactly on the pose asked for.
-    pose, wanted = [0.0] * 6, [1.0, -1.0, 0.5, 0.0, 0.002, 1.0]
-    for _ in range(400):
-        nearer = R.follow(pose, wanted, 120)
-        assert all(abs(math.degrees(b - a)) * 120 <= R.SLIDER_SPEED + 1e-6 for a, b in zip(pose[:5], nearer[:5]))
-        pose = nearer
-    assert pose == wanted, pose
+    # However far the target jumps, no joint goes faster than the cap or changes speed
+    # harder than the limit, and each stops exactly on the pose asked for without overshooting.
+    hz = 120
+    pose, speed, wanted = [0.0] * 6, [0.0] * 6, [1.0, -1.0, 0.5, 0.0, 0.002, 1.0]
+    fastest = hardest = 0.0
+    for step in range(2000):
+        if step == 300:
+            wanted = [-1.0, 1.0, 0.5, 0.3, 0.002, 0.0]  # a slider thrown the other way mid-move
+        nearer, quicker = R.follow(pose, speed, wanted, hz)
+        for k in range(6):
+            fastest = max(fastest, abs(quicker[k]) / R.DEGREE[k])
+            if nearer[k] != wanted[k]:  # not the last step onto the target, which stops from a crawl
+                hardest = max(hardest, abs(quicker[k] - speed[k]) * hz / R.DEGREE[k])
+            else:
+                assert abs(speed[k]) / R.DEGREE[k] <= 2, "arrived at more than a crawl"
+        pose, speed = nearer, quicker
+    print(f"fastest {fastest:.1f} degrees/s (cap {R.SLIDER_SPEED}), hardest change of speed {hardest:.1f} degrees/s2"
+          f" (limit {R.SLIDER_ACCEL})")
+    assert fastest <= R.SLIDER_SPEED + 1e-6
+    assert hardest <= R.SLIDER_ACCEL + 1e-6
+    assert pose == wanted and speed == [0.0] * 6, (pose, speed)
 
     # The real thing: run it as the simulator does, on a pipe, into a scratch folder.
     with tempfile.TemporaryDirectory() as folder:
@@ -63,8 +77,22 @@ def main():
         fastest = max(abs(math.degrees(b[k] - a[k])) * 120 for a, b in zip(poses, poses[1:]) for k in range(5))
         print(f"{len(samples)} samples, furthest joint moved {math.degrees(moved):.0f} degrees, fastest joint {fastest:.0f} degrees/s,"
               " starts and ends at rest, stays inside the arm's range.")
-        assert moved > math.radians(30) and fastest <= R.SLIDER_SPEED + 1
+        assert moved > math.radians(20) and fastest <= R.SLIDER_SPEED + 1
         assert P.at_rest(P.to_ticks(poses[0], T.CAL), T.CAL), "play_on_arm.py must accept where it starts"
+
+        # With --no-save it moves the pretend arm the same way and writes nothing.
+        before = sorted(f.name for f in (scratch / "recordings").iterdir())
+        child = subprocess.Popen(
+            [sys.executable, str(scratch / "record_sliders.py"), "--no-save", "--udp-port", "18499"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        time.sleep(0.4)
+        child.stdin.write(" ".join(map(str, asked)) + "\nq\n")
+        child.stdin.flush()
+        output, _ = child.communicate(timeout=30)
+        assert child.returncode == 0 and output.strip().split("\n")[-1] == "Back at rest.", output
+        assert sorted(f.name for f in (scratch / "recordings").iterdir()) == before, "--no-save wrote a file"
+        print("--no-save: moved the pretend arm, went back to rest, wrote nothing.")
     print("All record_sliders checks passed.")
 
 

@@ -22,10 +22,12 @@ The simulator's **+ New recording** button does the same and names the files
 
 It can also make a recording with no arm at all. With **Use the real arm**
 switched off, the simulator starts `record_sliders.py`, which is not run by
-hand: the menu's six sliders move a pretend arm, each joint capped at 90
-degrees per second and kept inside the real arm's calibrated range, and its
-motion is saved in the same format. It starts folded at rest and a move back
-to rest is added when you stop, so the result plays on the real arm like any
+hand: the menu's six sliders move a pretend arm, and its motion is saved in
+the same format. However fast or far a slider is dragged, each joint goes no
+faster than 40 degrees per second, takes about two thirds of a second to get
+up to that speed and as long to stop, and stays inside the real arm's
+calibrated range (`SLIDER_SPEED` and `SLIDER_ACCEL` in the script). It starts
+folded at rest and a move back to rest is added when you stop, so the result plays on the real arm like any
 other. A `#` line in the file's header says it was made this way.
 `python streamer/test_record_sliders.py` checks it.
 

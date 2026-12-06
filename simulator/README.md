@@ -23,19 +23,24 @@ no loader such as GLAD is involved.
 simulator/build/simulator
 ```
 
-A menu in the top left of the window does everything else:
+A panel docked on the right of the window does everything else. It is styled
+after NVIDIA Isaac Sim's panels: its three sections (Source, Control,
+Recordings) fold away when their headers are clicked. Over the 3D view, the
+top left says what the on-screen arm is following, the top right shows frames
+per second (and samples per second and latency while samples are arriving),
+and the bottom left shows which way the world's X, Y and Z axes point.
 
 | Click | What happens |
 | --- | --- |
 | **Live arm** | The on-screen arm follows the real one: move a joint by hand and it moves with you. Read-only; the arm stays free |
-| **Edit servos (moves the real arm)** | Switches the real arm's motors on and shows a slider per joint. Drag one and that servo turns there, at no more than 60 degrees a second. **Done: back to rest** folds the arm away and switches the motors off |
-| **+ New recording** | Opens a page with **Start** and a **Use the real arm** switch. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched. Either way it is saved as `streamer/recordings/take-01.txt`, `take-02.txt` and so on when you click **Stop and save**, and joins the list. A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
-| A name under **Recordings** | Opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm. **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
+| **Edit servos** | Shows a slider per joint. With **Move the real arm** ticked under it (the default), it first switches the real arm's motors on, and dragging a slider turns that servo there, at no more than 40 degrees a second; **Done: back to rest** folds the arm away and switches the motors off. Unticked, the sliders only pose the arm on screen and the real arm is not touched |
+| **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched. Either way it is saved as `streamer/recordings/NAME.txt` when you click **Stop and save**, and joins the list. A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
+| A name under **Recordings** | Opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm (the switch is locked while something is playing). Its name is in a box: click the box, or **Rename**, and type a new one (Enter or **Save name** to keep it, Esc or **Cancel** to put the old one back). **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
 | **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
 
-The frame rate is at the top right of the menu. The line under the title says
-what is happening, or how the last thing ended, for example that the arm is
-not plugged in. While the real arm is being driven the on-screen arm keeps
+The box at the top of the panel says what is happening, or how the last thing
+ended, for example that the arm is not plugged in; anything that needs a
+second look is in amber. While the real arm is being driven the on-screen arm keeps
 showing where the real arm actually is, not where it was told to go, and what
 the driving script says is also printed in the terminal as `[arm] ...`.
 `simulator/build/simulator --live` and `--play NAME` start with a source
@@ -73,13 +78,16 @@ uses the arm's serial port:
 | Play, with Move the real arm off | `stream_angles.py replay` |
 | + New recording, with the real arm | `record.py` |
 | + New recording, with the sliders | `record_sliders.py`, sent the sliders' pose through a pipe |
-| Edit servos | `drive_arm.py`, sent the sliders' pose through a pipe |
+| Edit servos, with Move the real arm on | `drive_arm.py`, sent the sliders' pose through a pipe |
+| Edit servos, with it off | `record_sliders.py --no-save`, likewise |
 | Play, with Move the real arm on | `play_on_arm.py --from-anywhere`, with the menu's clicks standing in for its Enter and Ctrl-C |
 
 Starting one from a second terminal still works.
 
 The camera is free to move, with the simulator window active. A press that
-starts on the menu is a click for the menu; anywhere else it moves the camera:
+starts on the menu is a click for the menu; anywhere else it moves the camera.
+While a name is being typed the keys go to the name, not the camera, and Esc
+leaves the name instead of quitting:
 
 | To | Do |
 | --- | --- |
@@ -100,6 +108,7 @@ The arm stays in its last pose when nothing is arriving.
 | `--live` | Start following the real arm at once, as the menu's Live arm button does |
 | `--play NAME` | Start playing `streamer/recordings/NAME.txt` at once, as clicking it does |
 | `--click X Y` | Pretend the mouse was clicked at that point of the window. Can be given several times; the clicks then come 1.5 seconds apart, the first after 1 second. For testing the menu |
+| `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done; a `<` in it is a press of Backspace. For testing the menu |
 | `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
 | `--streamer DIR` | Folder holding `stream_angles.py`, `drive_arm.py` and `recordings/` (default: `streamer/`) |
 | `--pose P L E W R G` | Hold one pose and ignore the socket (no menu): shoulder pan, shoulder lift, elbow flex, wrist flex and wrist roll in degrees, then the gripper as 0 to 1 |

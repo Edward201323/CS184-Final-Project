@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -13,28 +14,45 @@ const char* kVertexShader = R"(#version 410 core
 layout(location = 0) in vec2 aPosition;  // framebuffer pixels, from the top left
 layout(location = 1) in vec2 aTexture;
 layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec2 aLocal;     // where this corner is from the middle of its rounded rectangle
+layout(location = 4) in vec3 aShape;     // that rectangle's half width, half height and corner radius
 uniform vec2 uSize;  // of the framebuffer
 out vec2 vTexture;
 out vec4 vColor;
+out vec2 vLocal;
+out vec3 vShape;
 
 void main() {
     vTexture = aTexture;
     vColor = aColor;
+    vLocal = aLocal;
+    vShape = aShape;
     gl_Position = vec4(aPosition.x / uSize.x * 2.0 - 1.0, 1.0 - aPosition.y / uSize.y * 2.0, 0.0, 1.0);
 }
 )";
 
-// A plain rectangle has no place in the font picture; it says so with a
+// A plain shape has no place in the font picture; it says so with a texture
 // coordinate of -1. The test is against -0.5 because, at the edge of a letter
 // in the picture's first column, the coordinate can come out a hair below 0.
+//
+// A rounded rectangle is one plain quad. Each pixel works out how far it is
+// from the rounded outline and fades out across the last pixel, which gives
+// smooth corners without any extra triangles.
 const char* kFragmentShader = R"(#version 410 core
 in vec2 vTexture;
 in vec4 vColor;
+in vec2 vLocal;
+in vec3 vShape;
 uniform sampler2D uFont;
 out vec4 fragColor;
 
 void main() {
     float ink = vTexture.x < -0.5 ? 1.0 : texture(uFont, vTexture).r;
+    if (vShape.z >= 0.0) {
+        vec2 beyond = abs(vLocal) - vShape.xy + vShape.z;
+        float outside = length(max(beyond, 0.0)) + min(max(beyond.x, beyond.y), 0.0) - vShape.z;
+        ink *= clamp(0.5 - outside, 0.0, 1.0);
+    }
     fragColor = vec4(vColor.rgb, vColor.a * ink);
 }
 )";
@@ -52,6 +70,11 @@ unsigned int compile(GLenum type, const char* source, std::string& error) {
         return 0;
     }
     return shader;
+}
+
+Color faded(Color color, float by) {
+    color.a *= by;
+    return color;
 }
 
 }  // namespace
@@ -107,45 +130,73 @@ bool Ui::init(const std::string& fontFile, std::string& error) {
     glGenBuffers(1, &buffer_);
     glBindVertexArray(vertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, buffer_);
-    const int stride = 8 * sizeof(float);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, stride, nullptr);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(2 * sizeof(float)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(4 * sizeof(float)));
+    const int stride = 13 * sizeof(float);
+    const int sizes[5] = {2, 2, 4, 2, 3};  // position, texture, colour, local, shape
+    size_t offset = 0;
+    for (int i = 0; i < 5; ++i) {
+        glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offset * sizeof(float)));
+        offset += sizes[i];
+    }
     glBindVertexArray(0);
     return true;
+}
+
+void Ui::keys(const std::string& typed, int backspaces, bool enter, bool escape) {
+    typed_ = typed, backspaces_ = backspaces, enter_ = enter, escape_ = escape;
 }
 
 void Ui::begin(int width, int height, double scale, double mouseX, double mouseY, bool clicked, bool held) {
     width_ = width, height_ = height, scale_ = scale;
     mouseX_ = mouseX, mouseY_ = mouseY, clicked_ = clicked, held_ = held;
     if (!held && !clicked) draggedSlider_ = -1;
+    fieldClicked_ = false;
+    ++frame_;
     vertices_.clear();
 }
 
-// Adds a rectangle of two triangles. Positions are in points; `u`, `v` are in font pixels.
-void Ui::quad(double x, double y, double w, double h, double u0, double v0, double u1, double v1, Color color) {
+void Ui::vertex(double x, double y, double u, double v, Color color, double localX, double localY, double halfW,
+                double halfH, double radius) {
+    vertices_.insert(vertices_.end(),
+                     {static_cast<float>(x), static_cast<float>(y), static_cast<float>(u), static_cast<float>(v), color.r,
+                      color.g, color.b, color.a, static_cast<float>(localX), static_cast<float>(localY),
+                      static_cast<float>(halfW), static_cast<float>(halfH), static_cast<float>(radius)});
+}
+
+// A rectangle showing part of the font picture. Positions are in points; `u`, `v` are in font pixels.
+void Ui::glyphQuad(double x, double y, double w, double h, double u0, double v0, double u1, double v1, Color color) {
     const double left = x * scale_, top = y * scale_, right = (x + w) * scale_, bottom = (y + h) * scale_;
-    const double corners[6][4] = {{left, top, u0, v0},     {right, top, u1, v0}, {right, bottom, u1, v1},
-                                  {left, top, u0, v0}, {right, bottom, u1, v1}, {left, bottom, u0, v1}};
+    const double corners[6][4] = {{left, top, u0, v0},  {right, top, u1, v0},    {right, bottom, u1, v1},
+                                  {left, top, u0, v0},  {right, bottom, u1, v1}, {left, bottom, u0, v1}};
+    for (const auto& c : corners) vertex(c[0], c[1], c[2] / atlasWidth_, c[3] / atlasHeight_, color);
+}
+
+void Ui::rect(double x, double y, double w, double h, Color color, double radius) {
+    // Edges on whole pixels, so a rectangle is never a blurred half pixel wide.
+    const double left = std::round(x * scale_), top = std::round(y * scale_);
+    const double right = std::round((x + w) * scale_), bottom = std::round((y + h) * scale_);
+    const double halfW = (right - left) / 2, halfH = (bottom - top) / 2;
+    const double r = radius > 0 ? std::min(radius * scale_, std::min(halfW, halfH)) : -1;
+    const double corners[6][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
     for (const auto& c : corners) {
-        vertices_.insert(vertices_.end(),
-                         {static_cast<float>(c[0]), static_cast<float>(c[1]), static_cast<float>(c[2] / atlasWidth_),
-                          static_cast<float>(c[3] / atlasHeight_), color.r, color.g, color.b, color.a});
+        vertex(left + halfW + c[0] * halfW, top + halfH + c[1] * halfH, -1, 0, color, c[0] * halfW, c[1] * halfH, halfW, halfH, r);
     }
 }
 
-void Ui::rect(double x, double y, double w, double h, Color color) {
-    quad(x, y, w, h, -atlasWidth_, 0, -atlasWidth_, 0, color);
+void Ui::line(double x0, double y0, double x1, double y1, double width, Color color) {
+    const double dx = x1 - x0, dy = y1 - y0, length = std::sqrt(dx * dx + dy * dy);
+    if (length <= 0) return;
+    // A thin rectangle along the line: step sideways by half the width at each end.
+    const double sx = -dy / length * width / 2, sy = dx / length * width / 2;
+    const double corners[6][2] = {{x0 + sx, y0 + sy}, {x1 + sx, y1 + sy}, {x1 - sx, y1 - sy},
+                                  {x0 + sx, y0 + sy}, {x1 - sx, y1 - sy}, {x0 - sx, y0 - sy}};
+    for (const auto& c : corners) vertex(c[0] * scale_, c[1] * scale_, -1, 0, color);
 }
 
-void Ui::background(double x, double y, double w, double h, Color color) {
-    std::vector<float> front;
-    front.swap(vertices_);
-    rect(x, y, w, h, color);
-    vertices_.insert(vertices_.end(), front.begin(), front.end());
+void Ui::triangle(double x0, double y0, double x1, double y1, double x2, double y2, Color color) {
+    vertex(x0 * scale_, y0 * scale_, -1, 0, color);
+    vertex(x1 * scale_, y1 * scale_, -1, 0, color);
+    vertex(x2 * scale_, y2 * scale_, -1, 0, color);
 }
 
 double Ui::textWidth(const std::string& words, double size) const {
@@ -161,8 +212,9 @@ void Ui::text(double x, double y, const std::string& words, double size, Color c
     const double top = std::round(y * scale_) / scale_;
     for (unsigned char c : words) {
         const int index = c >= 32 && c <= 126 ? c - 32 : '?' - 32;
-        const double u = (index % 16) * cellWidth_, v = 1 + (index / 16) * cellHeight_;
-        quad(pen - padding_ * k, top, cellWidth_ * k, cellHeight_ * k, u, v, u + cellWidth_, v + cellHeight_, color);
+        const int column = index % 16, line = index / 16;
+        const double u = column * cellWidth_, v = 1 + line * cellHeight_;
+        glyphQuad(pen - padding_ * k, top, cellWidth_ * k, cellHeight_ * k, u, v, u + cellWidth_, v + cellHeight_, color);
         pen += advance_[index] * k;
     }
 }
@@ -194,58 +246,123 @@ double Ui::paragraph(double x, double y, double width, const std::string& words,
     return used;
 }
 
-bool Ui::button(double x, double y, double w, double h, const std::string& label, bool active) {
-    const bool hovered = mouseX_ >= x && mouseX_ < x + w && mouseY_ >= y && mouseY_ < y + h;
-    const Color chosen{0.10f, 0.57f, 0.77f, 1.0f};  // the blue Isaac Sim marks a selection with
-    Color fill{1, 1, 1, hovered ? 0.20f : 0.09f};
-    if (active) fill = chosen;
-    rect(x, y, w, h, fill);
-    const double size = 13;
-    const Color ink = active ? Color{1, 1, 1, 1} : Color{0.93f, 0.94f, 0.95f, 1.0f};
-    text(x + 12, y + (h - size * 1.3) / 2, label, size, ink);
-    return hovered && clicked_;
-}
-
-bool Ui::slider(int id, double x, double y, double w, const std::string& label, const std::string& value, double& fraction) {
-    const Color grey{0.80f, 0.82f, 0.85f, 1.0f}, white{0.96f, 0.97f, 0.98f, 1.0f}, blue{0.10f, 0.57f, 0.77f, 1.0f};
-    text(x, y, label, 11.5, grey);
-    text(x + w - textWidth(value, 11.5), y, value, 11.5, white);
-
-    const double trackTop = y + 24, trackHeight = 5, handleWidth = 8;
-    const bool onTrack = mouseX_ >= x && mouseX_ < x + w && mouseY_ >= trackTop - 7 && mouseY_ < trackTop + trackHeight + 7;
-    if (clicked_ && onTrack) draggedSlider_ = id;
-    bool changed = false;
-    if (draggedSlider_ == id && (held_ || clicked_)) {
-        // The handle's middle follows the pointer, and stops at the track's ends.
-        double wanted = (mouseX_ - x - handleWidth / 2) / (w - handleWidth);
-        wanted = wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
-        changed = wanted != fraction;
-        fraction = wanted;
-    }
-    const double handleLeft = x + fraction * (w - handleWidth);
-    rect(x, trackTop, w, trackHeight, {1, 1, 1, 0.14f});
-    rect(x, trackTop, handleLeft - x + handleWidth / 2, trackHeight, blue);
-    rect(handleLeft, trackTop - 5, handleWidth, trackHeight + 10, draggedSlider_ == id || onTrack ? white : grey);
-    return changed;
+double Ui::paragraphHeight(double width, const std::string& words, double size) {
+    const size_t before = vertices_.size();
+    const double height = paragraph(0, 0, width, words, size, {0, 0, 0, 0});
+    vertices_.resize(before);  // drawn only to be measured
+    return height;
 }
 
 bool Ui::hovering(double x, double y, double w, double h) const {
     return mouseX_ >= x && mouseX_ < x + w && mouseY_ >= y && mouseY_ < y + h;
 }
 
-bool Ui::toggle(double x, double y, double w, const std::string& label, bool& on) {
-    const double height = 26, pillWidth = 34, pillHeight = 16, knob = 12;
+bool Ui::button(double x, double y, double w, double h, const std::string& label, bool active) {
+    const bool hovered = hovering(x, y, w, h);
+    rect(x, y, w, h, active ? theme::accent : hovered ? theme::hover : theme::bar, 3);
+    const double size = 12.5;
+    const Color ink = active || hovered ? Color{1, 1, 1, 1} : theme::text;
+    text(x + (w - textWidth(label, size)) / 2, y + (h - size * 1.36) / 2, label, size, ink);
+    return hovered && clicked_;
+}
+
+bool Ui::row(double x, double y, double w, double h, const std::string& label, bool selected) {
+    const bool hovered = hovering(x, y, w, h);
+    if (selected || hovered) rect(x, y, w, h, selected ? theme::accent : theme::hover, 2);
+    const double size = 12.5;
+    text(x + 10, y + (h - size * 1.36) / 2, label, size, selected || hovered ? Color{1, 1, 1, 1} : theme::text);
+    return hovered && clicked_;
+}
+
+bool Ui::section(double x, double y, double w, const std::string& label, bool& open) {
+    const double height = 24;
     const bool hovered = hovering(x, y, w, height);
+    if (hovered && clicked_) open = !open;
+    rect(x, y, w, height, hovered ? theme::hover : theme::header, 2);
+    // The triangle points down when the section is open, and right when it is closed.
+    const double cx = x + 12, cy = y + height / 2, r = 4;
+    if (open) {
+        triangle(cx - r, cy - r * 0.6, cx + r, cy - r * 0.6, cx, cy + r * 0.8, theme::label);
+    } else {
+        triangle(cx - r * 0.6, cy - r, cx + r * 0.8, cy, cx - r * 0.6, cy + r, theme::label);
+    }
+    text(x + 24, y + (height - 12 * 1.36) / 2, label, 12, theme::text);
+    return open;
+}
+
+bool Ui::slider(int id, double x, double y, double w, const std::string& label, const std::string& value, double& fraction) {
+    const double height = 22, size = 12;
+    const double boxLeft = x + w * 0.40, boxWidth = w * 0.60;  // name on the left, value box on the right
+    text(x + 2, y + (height - size * 1.36) / 2, label, size, theme::label);
+
+    const bool onBox = hovering(boxLeft, y, boxWidth, height);
+    if (clicked_ && onBox) draggedSlider_ = id;
+    bool changed = false;
+    if (draggedSlider_ == id && (held_ || clicked_)) {
+        double wanted = (mouseX_ - boxLeft) / boxWidth;
+        wanted = wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
+        changed = wanted != fraction;
+        fraction = wanted;
+    }
+    const bool lit = draggedSlider_ == id || onBox;
+    rect(boxLeft, y, boxWidth, height, theme::field, 3);
+    if (fraction > 0) rect(boxLeft, y, std::max(6.0, boxWidth * fraction), height, lit ? theme::accent : theme::fill, 3);
+    text(boxLeft + (boxWidth - textWidth(value, size)) / 2, y + (height - size * 1.36) / 2, value, size, {1, 1, 1, 1});
+    return changed;
+}
+
+bool Ui::toggle(double x, double y, double w, const std::string& label, bool& on, bool enabled) {
+    const double height = 22, box = 14, size = 12;
+    const bool hovered = enabled && hovering(x, y, w, height);
     const bool flipped = hovered && clicked_;
     if (flipped) on = !on;
-    text(x, y + (height - 13 * 1.3) / 2, label, 13, {0.93f, 0.94f, 0.95f, hovered ? 1.0f : 0.9f});
-    const double pillLeft = x + w - pillWidth, pillTop = y + (height - pillHeight) / 2;
-    rect(pillLeft, pillTop, pillWidth, pillHeight, on ? Color{0.10f, 0.57f, 0.77f, 1.0f} : Color{1, 1, 1, hovered ? 0.26f : 0.18f});
-    rect(on ? pillLeft + pillWidth - knob - 2 : pillLeft + 2, pillTop + 2, knob, knob, {0.96f, 0.97f, 0.98f, 1.0f});
+    const float fade = enabled ? 1.0f : 0.4f;  // a box that cannot be used is drawn faint
+    text(x + 2, y + (height - size * 1.36) / 2, label, size, faded(hovered ? theme::text : theme::label, fade));
+    const double left = x + w - box, top = y + (height - box) / 2;
+    rect(left, top, box, box, faded(hovered ? theme::accent : theme::faint, fade), 3);  // its outline ...
+    rect(left + 1, top + 1, box - 2, box - 2, faded(on ? theme::accent : theme::field, fade), 2);  // ... and inside
+    if (on) {  // the tick: a short stroke down, then a long one up
+        const Color white{1, 1, 1, fade};
+        line(left + 3.2, top + 7.2, left + 5.9, top + 10.0, 1.6, white);
+        line(left + 5.9, top + 10.0, left + 10.8, top + 4.2, 1.6, white);
+    }
     return flipped;
 }
 
+int Ui::textField(int id, double x, double y, double w, std::string& text, size_t longest) {
+    const double height = 26, size = 13;
+    if (clicked_ && hovering(x, y, w, height)) {
+        focused_ = id;
+        fieldClicked_ = true;
+    }
+    const bool mine = focused_ == id;
+    int result = 0;
+    if (mine) {
+        for (int i = 0; i < backspaces_ && !text.empty(); ++i) text.pop_back();
+        for (char c : typed_) {
+            const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                                 c == '_' || c == ' ';
+            if (allowed && text.size() < longest) text += c;
+        }
+        if (enter_) result = 1;
+        if (escape_) result = -1;
+        if (result) focused_ = -1;
+    }
+    // A box with a one-pixel outline, blue while it has the keyboard.
+    rect(x, y, w, height, mine ? theme::accent : hovering(x, y, w, height) ? theme::faint : theme::field, 3);
+    rect(x + 1, y + 1, w - 2, height - 2, theme::field, 2);
+    this->text(x + 8, y + (height - size * 1.36) / 2, text, size, {1, 1, 1, 1});
+    if (mine && frame_ / 30 % 2 == 0) {  // a cursor after the last letter, blinking
+        rect(x + 8 + textWidth(text, size) + 1, y + 5, 1.5, height - 10, {1, 1, 1, 1});
+    }
+    return result;
+}
+
 void Ui::end() {
+    if (clicked_ && !fieldClicked_) focused_ = -1;  // a click elsewhere takes the keyboard away from a text box
+    typed_.clear();
+    backspaces_ = 0;
+    enter_ = escape_ = false;
     if (vertices_.empty()) return;
     glViewport(0, 0, width_, height_);
     glDisable(GL_DEPTH_TEST);
@@ -259,7 +376,7 @@ void Ui::end() {
     glBindVertexArray(vertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, buffer_);
     glBufferData(GL_ARRAY_BUFFER, vertices_.size() * sizeof(float), vertices_.data(), GL_STREAM_DRAW);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(vertices_.size() / 8));
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(vertices_.size() / 13));
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_BLEND);
