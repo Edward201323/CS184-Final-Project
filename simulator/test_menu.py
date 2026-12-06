@@ -43,7 +43,7 @@ import test_play_on_arm as T  # noqa: E402
 
 REST = P.to_angles(P.rest_pose(T.CAL), T.CAL)  # the pretend arm's rest, in a sample's units
 PAN, LIFT, ELBOW, WRIST, ROLL, GRIPPER = range(6)
-VIEWS = "Home (R)|Front (1)|Side (2)|Top (3)|Save a picture of the view (P)"  # at the foot of every page
+VIEWS = "Home (R)|Front (1)|Side (2)|Top (3)|Save a picture of the view (P)|Record video (V)"  # at the foot of every page
 LOOKED_AT = (0.07, 0.0, 0.12)  # the point the camera's fixed views look at
 
 
@@ -193,7 +193,8 @@ def simulate(folder: pathlib.Path, port: int, steps: list[str], args=(), timeout
         elif verb == "shot":
             step = f"shot {folder / (rest + '.png')}"
         script.append(step)
-    command = [str(SIMULATOR), "--port", str(port), "--streamer", str(folder / "streamer"), "--screenshots", str(folder / "shots")]
+    command = [str(SIMULATOR), "--port", str(port), "--streamer", str(folder / "streamer"), "--screenshots", str(folder / "shots"),
+               "--videos", str(folder / "videos")]
     if script:
         command += ["--do", "; ".join(script)]
     started = time.perf_counter()
@@ -419,7 +420,7 @@ def playback_on_screen(c, root, port):
     c("... and the page back to Play, Rename and Delete", "Play" in controls(ended) and "Rename" in controls(ended), ended["controls"])
     c("Play plays it again", run["again"]["source"] == "Recording", run["again"]["source"])
     main = run["main_while_playing"]
-    c("Back returns to the list, where the main page offers Stop", main["page"] == "Main" and controls(main)[-6] == "Stop", main["controls"])
+    c("Back returns to the list, where the main page offers Stop", main["page"] == "Main" and controls(main)[-7] == "Stop", main["controls"])
     c("Stop stops it", run["stopped"]["source"] == "None", run["stopped"]["source"])
 
     frames = [line.split(",") for line in log.read_text().splitlines()[1:]]
@@ -1056,6 +1057,47 @@ def rendering(c, root, port):
     c("the picture is the whole window", (width, height) == (1280 * points, 800 * points), (width, height))
 
 
+def video(c, root, port):
+    """Recording a video of the window: V and the button, the file it leaves, and what happens to one left running."""
+    folder = make_folder(root, "video", {"wave": wave(8)})
+    videos = folder / "videos"
+    run = simulate(folder, port, [
+        "click-on wave", "click-on Move the real arm", "click-on Play", "wait 0.5", "state before",
+        "key v", "wait 0.5", "state filming", "wait 2.5", "state filming_on", "key v", "wait 0.6", "state saved",
+        "click-on Record video (V)", "wait 1.5", "state filming_again", "click-on Stop video (V)", "wait 0.6", "state saved_again",
+        "key v", "wait 1.0", "quit",  # one left running when the simulator quits is finished and kept
+    ])
+    c.ran_clean(run)
+    c("no video is being recorded to begin with", run["before"]["filming"] == "0" and "Record video (V)" in controls(run["before"]), run["before"]["filming"])
+    filming = run["filming"]
+    c("V starts one", filming["filming"] == "1", filming["filming"])
+    c("the button becomes Stop video", "Stop video (V)" in controls(filming) and "Record video (V)" not in controls(filming), filming["controls"])
+    took = number(run["filming_on"], "time") - number(filming, "time")
+    pictures = int(run["filming_on"]["video_pictures"]) - int(filming["video_pictures"])
+    c("it takes pictures at up to sixty a second", 30 * took < pictures <= 62 * took, f"{pictures} pictures in {took:.2f} s")
+    c("the simulator keeps its frame rate while recording", number(run["filming_on"], "fps") > 50, run["filming_on"]["fps"])
+    saved = run["saved"]
+    c("V again stops it", saved["filming"] == "0" and "Record video (V)" in controls(saved), saved["filming"])
+    c("the view says what was saved and how long it is", saved["toast"].startswith("Saved videos/so101-20") and saved["toast"].endswith(".mp4 (0:03)"), saved["toast"])
+    c("the button starts one too", run["filming_again"]["filming"] == "1", run["filming_again"]["filming"])
+    c("... and stops it", run["saved_again"]["filming"] == "0" and run["saved_again"]["toast"].startswith("Saved videos/"), run["saved_again"]["toast"])
+    files = sorted(videos.glob("*.mp4"))
+    c("three videos were saved, the last when the simulator quit", len(files) == 3 and "the simulator was closed" in run.out, [f.name for f in files])
+    width, height = (int(v) for v in run["before"]["window"].split())
+    for file in files:
+        data = file.read_bytes()
+        c(f"{file.name} is an MPEG-4 file with its index written", data[4:8] == b"ftyp" and b"moov" in data and b"avc1" in data, f"{len(data)} bytes")
+    probe = shutil.which("ffprobe")
+    if probe and files:  # not needed, but if it is installed, ask it what is in the first one
+        said = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_name,width,height,nb_frames:format=duration", "-of", "default=nw=1", str(files[0])],
+                              capture_output=True, text=True).stdout
+        facts = dict(line.split("=") for line in said.strip().split("\n") if "=" in line)
+        c("it is H.264", facts.get("codec_name") == "h264", facts)
+        c("the size of the window, in whole pixels", int(facts["width"]) % width == 0 and int(facts["width"]) * height == int(facts["height"]) * width, facts)
+        c("as long as it was recorded for", abs(float(facts["duration"]) - 3.25) < 0.6, facts["duration"])
+        c("with every picture taken in it", abs(int(facts["nb_frames"]) - int(run["filming_on"]["video_pictures"])) < 40, facts["nb_frames"])
+
+
 def tools(c, root, port):
     """The checks the simulator makes without a window: a recording against the table, and the solver."""
     folder = make_folder(root, "tools", {"wave": wave(4)})
@@ -1101,7 +1143,7 @@ def tools(c, root, port):
 
 SCENARIOS = [
     idle_views_pictures, playback_on_screen, rename_and_delete, long_list, record_by_hand, record_with_sliders, pose_on_screen,
-    drive_the_arm, close_while_driving, play_on_the_arm, play_on_the_arm_to_the_end, live_arm, command_line, rendering, tools,
+    drive_the_arm, close_while_driving, play_on_the_arm, play_on_the_arm_to_the_end, live_arm, command_line, rendering, video, tools,
 ]
 
 

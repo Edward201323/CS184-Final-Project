@@ -46,6 +46,11 @@ public:
     // The frame just drawn, as width * height * 3 bytes of RGB, top row first.
     std::vector<unsigned char> readPixels(int width, int height);
 
+    // The same frame for a film: width * height * 4 bytes of blue, green,
+    // red, alpha, bottom row first, exactly as OpenGL keeps them, written
+    // into `pixels`. Quicker than readPixels(), which matters once per frame.
+    void readForFilm(int width, int height, std::vector<unsigned char>& pixels);
+
 private:
     struct GpuMesh {
         unsigned int vertexArray = 0;

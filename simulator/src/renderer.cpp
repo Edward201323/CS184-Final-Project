@@ -427,3 +427,10 @@ std::vector<unsigned char> Renderer::readPixels(int width, int height) {
     }
     return image;
 }
+
+void Renderer::readForFilm(int width, int height, std::vector<unsigned char>& pixels) {
+    pixels.resize(static_cast<size_t>(width) * height * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadBuffer(GL_BACK);
+    glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
+}

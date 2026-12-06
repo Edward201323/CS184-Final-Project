@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <GLFW/glfw3.h>
+#include <mach-o/dyld.h>
 
 #include "ik.h"
 #include "jointmap.h"
@@ -30,6 +31,7 @@
 #include "udp.h"
 #include "ui.h"
 #include "urdf.h"
+#include "video.h"
 
 namespace {
 
@@ -56,6 +58,7 @@ struct Options {
     std::string script;       // --do STEPS: a list of pretend inputs and checks, for testing the menu
     std::string frameLog;     // --frame-log FILE: write every frame's timing to this file
     std::string screenshots;  // --screenshots DIR: where the P key saves its pictures
+    std::string videos;       // --videos DIR: where the V key saves its films
     int port = 18400;
     bool fixedPose = false;
     double pose[6] = {};                  // in datagram units: radians, gripper 0-1
@@ -116,6 +119,7 @@ const char* const kUsage =
     "  --frame-log FILE.csv     write one line per frame: when it started, how long it lasted, how long the\n"
     "                           program worked on it, and the age of the sample it drew\n"
     "  --screenshots DIR        where the P key saves its pictures (default: screenshots/ in the project folder)\n"
+    "  --videos DIR             where the V key saves its films of the window (default: videos/ in the project folder)\n"
     "  --streamer DIR           folder holding stream_angles.py, drive_arm.py and recordings/\n"
     "  --dump-fk                print every link's transform for the pose and quit (no window)\n"
     "  --check-table FILE       say whether a recording ever puts the model of the arm into the table, and how\n"
@@ -175,6 +179,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.frameLog = argv[++i];
         } else if (flag == "--screenshots" && left >= 1) {
             options.screenshots = argv[++i];
+        } else if (flag == "--videos" && left >= 1) {
+            options.videos = argv[++i];
         } else if (flag == "--scroll" && left >= 1) {
             options.scroll = std::atof(argv[++i]);
         } else if (flag == "--streamer" && left >= 1) {
@@ -280,7 +286,7 @@ void onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
     if (key == GLFW_KEY_KP_ENTER) key = GLFW_KEY_ENTER;
     if (key == GLFW_KEY_BACKSPACE) key = GLFW_KEY_DELETE;
     for (int shortcut : {GLFW_KEY_ESCAPE, GLFW_KEY_ENTER, GLFW_KEY_SPACE, GLFW_KEY_DELETE, GLFW_KEY_R, GLFW_KEY_P,
-                         GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3}) {
+                         GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_V}) {
         if (key == shortcut) g_shortcuts.push_back({key, shift});
     }
 }
@@ -289,6 +295,30 @@ void onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
 
 int main(int argc, char** argv) {
     Options options;
+    // As an app, started from the Finder, two things differ from a terminal.
+    // The project folder may not be where it was when this was built, so the
+    // model, the font and the joint map that come inside the app are used if
+    // the project's own are not there. And there is no shell to have put the
+    // right Python first, so the scripts' "python3" would be the one that
+    // comes with macOS, which has no LeRobot: put the one this was built with first.
+    {
+        char path[4096];
+        uint32_t size = sizeof path;
+        std::error_code failed;
+        if (_NSGetExecutablePath(path, &size) == 0) {
+            const std::filesystem::path inside = std::filesystem::canonical(path, failed).parent_path().parent_path() / "Resources";
+            auto fallBack = [&](std::string& file, const char* bundled) {
+                if (!std::filesystem::exists(file, failed) && std::filesystem::exists(inside / bundled, failed)) file = (inside / bundled).string();
+            };
+            fallBack(options.urdf, "model/so101_new_calib.urdf");
+            fallBack(options.jointMap, "joint_map.txt");
+            fallBack(options.font, "assets/font.pgm");
+        }
+        const std::string python = DEFAULT_PYTHON_DIR, paths = std::getenv("PATH") ? std::getenv("PATH") : "";
+        if (!python.empty() && (":" + paths + ":").find(":" + python + ":") == std::string::npos) {
+            setenv("PATH", (python + ":" + paths).c_str(), 1);
+        }
+    }
     if (!parseOptions(argc, argv, options)) return 2;
     // Writing to a streamer that has just exited must be an error to handle, not the end of the simulator.
     std::signal(SIGPIPE, SIG_IGN);
@@ -713,18 +743,23 @@ int main(int argc, char** argv) {
     }
     // Saves the bottom-left `w` by `h` pixels of what has been drawn so far.
     // Returns the file's name, or an empty string if it could not be written.
-    auto savePicture = [&](int w, int h) {
+    // A name for a new file in `folder`, made of the date and time, that is not taken.
+    auto stampedName = [&](const std::filesystem::path& folder, const std::string& ending) {
         std::error_code ignored;
-        std::filesystem::create_directories(shotsDir, ignored);
+        std::filesystem::create_directories(folder, ignored);
         const std::time_t now = std::time(nullptr);
         std::tm local{};
         localtime_r(&now, &local);
         char stamp[40];
         std::strftime(stamp, sizeof stamp, "so101-%Y%m%d-%H%M%S", &local);
-        std::string name = std::string(stamp) + ".png";
-        for (int copy = 2; std::filesystem::exists(shotsDir / name); ++copy) {  // a second one in the same second
-            name = std::string(stamp) + "-" + std::to_string(copy) + ".png";
+        std::string name = std::string(stamp) + ending;
+        for (int copy = 2; std::filesystem::exists(folder / name); ++copy) {  // a second one in the same second
+            name = std::string(stamp) + "-" + std::to_string(copy) + ending;
         }
+        return name;
+    };
+    auto savePicture = [&](int w, int h) {
+        const std::string name = stampedName(shotsDir, ".png");
         if (!writePng((shotsDir / name).string(), w, h, renderer.readPixels(w, h))) {
             std::fprintf(stderr, "Could not save %s\n", (shotsDir / name).string().c_str());
             return std::string();
@@ -735,6 +770,46 @@ int main(int argc, char** argv) {
     int wantPicture = 0;  // 1: the 3D view by itself; 2: the whole window, panel and all
     std::string toast;    // a few words shown over the view for a moment, such as a saved picture's name
     double toastUntil = 0;
+
+    // Films of the window, panel and all: V or the button at the foot of the
+    // panel starts one, and again stops and saves it. They go in a folder
+    // beside the pictures'.
+    std::filesystem::path videosDir = options.videos;
+    if (options.videos.empty()) videosDir = shotsDir.parent_path() / "videos";
+    VideoWriter video;
+    const double kVideoRate = 60;        // pictures a second, at most
+    bool wantVideo = false;              // start one, or stop the one being made, at the end of this frame
+    std::string videoName;
+    double videoStartedAt = 0, videoPictureAt = 0;
+    int videoWidth = 0, videoHeight = 0;  // the window's size in pixels when it began; a film cannot change size
+    std::vector<unsigned char> videoPixels;
+    auto stopVideo = [&](const std::string& why) {
+        std::string problem;
+        const double length = glfwGetTime() - videoStartedAt;
+        const long pictures = video.frames();
+        if (video.finish(problem)) {
+            std::printf("Saved %s (%.1f s, %ld pictures)%s\n", (videosDir / videoName).string().c_str(), length, pictures, why.c_str());
+            toast = "Saved videos/" + videoName + " (" + clockTime(length) + ")";
+        } else {
+            std::fprintf(stderr, "Could not save %s: %s\n", (videosDir / videoName).string().c_str(), problem.c_str());
+            toast = "Could not save the video";
+        }
+        toastUntil = glfwGetTime() + 4;
+    };
+    auto startVideo = [&](int w, int h) {
+        videoName = stampedName(videosDir, ".mp4");
+        std::string problem;
+        if (!video.start((videosDir / videoName).string(), w, h, problem)) {
+            std::fprintf(stderr, "Could not record a video: %s\n", problem.c_str());
+            toast = "Could not record a video";
+            toastUntil = glfwGetTime() + 4;
+            return;
+        }
+        videoWidth = w, videoHeight = h;
+        videoStartedAt = glfwGetTime();
+        videoPictureAt = -1;
+        std::printf("Recording a video of the window to %s\n", (videosDir / videoName).string().c_str());
+    };
 
     double movedAt = glfwGetTime();
     double mouseX = 0, mouseY = 0;
@@ -1089,6 +1164,7 @@ int main(int argc, char** argv) {
         out << "samples_per_second=" << shownRate << "\nfps=" << shownFps << "\nlatency_ms=" << shownLatency << "\n";
         six("last_sample", sample.values);
         out << "frames=" << frames << "\nwindow=" << w << " " << h << "\n";
+        out << "filming=" << video.filming() << "\nvideo_pictures=" << video.frames() << "\n";
         return static_cast<bool>(out);
     };
 
@@ -1131,7 +1207,7 @@ int main(int argc, char** argv) {
         if (pressesDone < options.press.size() &&
             frameStart - started >= 1.0 + 1.5 * (options.clicks.size() + pressesDone) + 2.0 * options.drags.size()) {
             const char c = options.press[pressesDone++];
-            const std::map<char, int> keys = {{'r', GLFW_KEY_R}, {'1', GLFW_KEY_1}, {'2', GLFW_KEY_2},      {'3', GLFW_KEY_3},
+            const std::map<char, int> keys = {{'r', GLFW_KEY_R}, {'1', GLFW_KEY_1}, {'2', GLFW_KEY_2},      {'3', GLFW_KEY_3}, {'v', GLFW_KEY_V},
                                               {'p', GLFW_KEY_P}, {'P', GLFW_KEY_P}, {' ', GLFW_KEY_SPACE},  {'<', GLFW_KEY_DELETE},
                                               {'!', GLFW_KEY_ENTER}, {'~', GLFW_KEY_ESCAPE}};
             if (keys.count(c)) shortcuts.push_back({keys.at(c), c == 'P'});
@@ -1161,6 +1237,7 @@ int main(int argc, char** argv) {
                 const std::map<std::string, int> keys = {{"space", GLFW_KEY_SPACE}, {"delete", GLFW_KEY_DELETE}, {"enter", GLFW_KEY_ENTER},
                                                          {"esc", GLFW_KEY_ESCAPE},  {"r", GLFW_KEY_R},           {"1", GLFW_KEY_1},
                                                          {"2", GLFW_KEY_2},         {"3", GLFW_KEY_3},           {"p", GLFW_KEY_P},
+                                                         {"v", GLFW_KEY_V},
                                                          {"P", GLFW_KEY_P}};
                 understood = keys.count(rest) > 0;
                 if (understood && g_editing) {
@@ -1232,6 +1309,7 @@ int main(int argc, char** argv) {
             if (key == GLFW_KEY_2) setView(kSide);
             if (key == GLFW_KEY_3) setView(kTop);
             if (key == GLFW_KEY_P) wantPicture = shift ? 2 : 1;
+            if (key == GLFW_KEY_V) wantVideo = true;
             keySpace = keySpace || key == GLFW_KEY_SPACE;
             keyDelete = keyDelete || key == GLFW_KEY_DELETE;
             keyEnter = keyEnter || key == GLFW_KEY_ENTER;
@@ -2175,7 +2253,7 @@ int main(int argc, char** argv) {
                 const char* const kHints = "W A S D or arrows move the camera; drag in the view to look around. Space plays or"
                                            " pauses. Shift-P saves the whole window. Esc quits.";
                 const double hintsHeight = ui.paragraphHeight(inner - 4, kHints, 11);
-                double foot = windowHeight - 10 - hintsHeight - 8 - 2 * (22 + 4) - 18;
+                double foot = windowHeight - 10 - hintsHeight - 8 - 3 * (22 + 4) - 18;
                 ui.text(left + 2, foot, "View", 11, theme::faint);
                 foot += 18;
                 const char* const names[4] = {"Home (R)", "Front (1)", "Side (2)", "Top (3)"};
@@ -2185,6 +2263,9 @@ int main(int argc, char** argv) {
                 }
                 foot += 22 + 4;
                 if (ui.button(left, foot, inner, 22, "Save a picture of the view (P)", false)) wantPicture = 1;  // taken next frame
+                foot += 22 + 4;
+                // A film of the whole window. Lit while one is being made; the same button stops and saves it.
+                if (ui.button(left, foot, inner, 22, video.filming() ? "Stop video (V)" : "Record video (V)", video.filming())) wantVideo = true;
                 foot += 22 + 8;
                 ui.paragraph(left + 2, foot, inner - 4, kHints, 11, theme::faint);
             }
@@ -2310,6 +2391,25 @@ int main(int argc, char** argv) {
             // What Cmd-C or Cmd-X took from a name goes to the system clipboard.
             if (const std::string copied = ui.takeCopied(); !copied.empty()) glfwSetClipboardString(window, copied.c_str());
         }
+        // The film: begun or ended if asked, and otherwise given this frame, the
+        // whole window as it now is, if a sixtieth of a second has gone by since the last.
+        if (wantVideo) {
+            wantVideo = false;
+            if (video.filming()) {
+                stopVideo("");
+            } else {
+                startVideo(width, height);
+            }
+        }
+        if (video.filming()) {
+            if (width != videoWidth || height != videoHeight) {
+                stopVideo(": the window changed size");
+            } else if (frameStart - videoPictureAt >= 1 / kVideoRate - 0.002) {
+                renderer.readForFilm(width, height, videoPixels);
+                video.add(videoPixels.data(), frameStart - videoStartedAt);
+                videoPictureAt = frameStart;
+            }
+        }
         ++frames;
         if (!shotPath.empty()) {  // --do shot: this frame, panel and all
             if (!writePng(shotPath, width, height, renderer.readPixels(width, height))) {
@@ -2347,7 +2447,9 @@ int main(int argc, char** argv) {
                               (receiver.received - samplesAtStatus) / seconds, fps,
                               latencyCount ? latencySum / latencyCount * 1000 : 0.0, receiver.lost);
             }
-            glfwSetWindowTitle(window, title);
+            // The title bar is the one place that is not in the film, so it says a film is being made.
+            const std::string shown = video.filming() ? std::string(title) + " | recording video " + clockTime(now - videoStartedAt) : title;
+            glfwSetWindowTitle(window, shown.c_str());
             latencyTotal += latencySum;
             latencyTotalCount += latencyCount;
             shownRate = (receiver.received - samplesAtStatus) / seconds;
@@ -2358,6 +2460,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (video.filming()) stopVideo(": the simulator was closed");
     const double seconds = glfwGetTime() - started;
     latencyTotal += latencySum;
     latencyTotalCount += latencyCount;

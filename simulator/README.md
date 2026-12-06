@@ -23,6 +23,35 @@ no loader such as GLAD is involved.
 simulator/build/simulator
 ```
 
+or, as an app that can be double-clicked, kept in the Dock and found with
+Spotlight:
+
+```sh
+cmake --build simulator/build --target app      # makes simulator/build/SO-101 Simulator.app
+simulator/tools/make_app.sh --install           # ... and puts a copy in /Applications
+```
+
+The app is the same simulator in a wrapper. It carries the model, the font
+and the joint map inside it, and uses this project folder for the rest: the
+scripts in `streamer/`, the recordings, and the `screenshots/` and `videos/`
+folders. Things to know about it:
+
+- **The first time it opens**, macOS asks whether "SO-101 Simulator" may
+  access files in the folder the project is in (Desktop, for instance).
+  Allow it: the recordings and scripts are there. Until you answer, no window
+  appears. macOS may ask again after the app is rebuilt.
+- **After rebuilding the simulator or moving the project folder**, run
+  `simulator/tools/make_app.sh --install` again; the app holds a copy of the
+  simulator as it was when the app was made.
+- **It is for this Mac**: it needs GLFW and TinyXML2 from Homebrew and the
+  Python the project was built with. Started from the Finder there is no
+  shell to say which Python that is, so the simulator remembers the one that
+  was first on the PATH when it was built (the one with LeRobot) and starts
+  its scripts with that.
+- Nothing is printed anywhere when it is started from the Finder; the menu's
+  message box says what the terminal would.
+- Its icon is drawn by `simulator/tools/make_icon.py`.
+
 A panel docked on the right of the window does everything else. It is styled
 after NVIDIA Isaac Sim's panels: its three sections (Source, Control,
 Recordings) fold away when their headers are clicked. Over the 3D view, the
@@ -40,6 +69,7 @@ a recording plays a bar along the bottom shows how far through it is.
 | **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
 | **Home**, **Front**, **Side**, **Top** at the foot of the panel | Put the camera in a fixed place: where it started, in front of the arm, at its side, or straight above. Each is the same every time, so pictures taken from one can be compared |
 | **Save a picture of the view** | Saves the 3D view, without the panel or the words over it, as `screenshots/so101-DATE-TIME.png` in the project folder. The file's name shows over the view for a moment |
+| **Record video** | Starts recording a video of the whole simulator window, panel included; the button turns blue and reads **Stop video**, and the window's title bar shows how long it has run. Click it again to stop: the video is saved as `videos/so101-DATE-TIME.mp4` in the project folder, and its name and length show over the view. Only the simulator's own window is in it, at up to 60 pictures a second, so macOS does not ask for permission to record the screen. Closing the simulator while one is running saves it. Resizing the window, or moving it to a screen with a different sharpness, ends it, because a video cannot change size |
 
 The box at the top of the panel says what is happening, or how the last thing
 ended, for example that the arm is not plugged in; anything that needs a
@@ -108,13 +138,18 @@ word at a time. **Rename** selects the whole name, ready to be typed over:
 | Move the gripper's target | With **Edit servos / move gripper** on, or while recording with the sliders, drag the orange ball; scroll while dragging for nearer or further |
 | Jump to a fixed view | R for where the camera started, 1 for the front, 2 for the side, 3 for the top |
 | Save a picture of the 3D view | P. Shift-P saves the whole window, panel included |
+| Record a video of the window | V to start, V again to stop and save |
 | Play, pause or carry on | Space. On a recording's page it does what **Play** does; while a recording plays on screen it pauses and resumes; while the real arm plays one it does what **Stop: back to rest** does |
 | Stop a recording being made | Space, the same as **Stop and save** |
 | Delete a recording | Delete or Backspace on its page, then Enter to confirm or Esc to keep it |
 
 Esc says no to a question the menu is asking and calls off a recording's countdown; otherwise Esc or
 closing the window quits. The pictures are not compressed, so each is about
-10 MB; `screenshots/` is ignored by git. The title bar shows samples received per
+10 MB; `screenshots/` and `videos/` are ignored by git. A video is H.264 in
+an .mp4, which QuickTime, iMovie and a browser all play; a minute of it is
+about 20 MB on an ordinary screen and several times that on a Retina one.
+The squeezing is done by macOS's own encoder (`src/video.mm`, the one file
+of Objective-C++), the only part of a video that is not the project's code. The title bar shows samples received per
 second, frames per second, how old the newest sample was when a frame picked
 it up, and how many samples were lost. The same figures are printed on exit,
 with the median frame time, its 95th percentile and the longest frame.
@@ -135,6 +170,7 @@ The arm stays in its last pose when nothing is arriving.
 | `--do "STEP; STEP; ..."` | Work the menu from a list of steps, for testing: `click-on LABEL`, `slide LABEL F`, `seek F`, `key NAME`, `focus N`, `type TEXT`, `click X Y`, `drag X0 Y0 X1 Y1`, `dragball DX DY`, `scroll N`, `wait SECONDS`, `state FILE`, `shot FILE.png`, `close`, `quit`. `state FILE` writes what the menu shows and holds as `name=value` lines. The simulator exits with 3 if a step could not be done. See "Tests" |
 | `--frame-log FILE.csv` | Write one line per frame, for plotting: see "Frame log" below |
 | `--screenshots DIR` | Where the P key saves its pictures (default: `screenshots/` in the project folder) |
+| `--videos DIR` | Where the V key saves its videos (default: `videos/` in the project folder) |
 | `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
 | `--streamer DIR` | Folder holding `stream_angles.py`, `drive_arm.py` and `recordings/` (default: `streamer/`) |
 | `--pose P L E W R G` | Hold one pose and ignore the socket (no menu): shoulder pan, shoulder lift, elbow flex, wrist flex and wrist roll in degrees, then the gripper as 0 to 1 |
@@ -201,6 +237,8 @@ simulator/build/simulator --do "click-on demo; click-on Move the real arm; click
 
 `--help` lists the steps. `python simulator/test_menu.py playback` runs only
 the scenarios with "playback" in their name, and `-v` lists every check.
+Recording a video is one of the scenarios; the app wrapper is not tested by
+`run_tests.py`.
 Each scenario runs in a folder of its own with made-up recordings and
 stand-ins for the scripts in `streamer/`; the stand-ins run those scripts'
 real code against pretend servos.
@@ -330,6 +368,9 @@ in `assets/OpenSans-LICENSE.txt`), made once by `tools/make_font.py`.
 | `src/ui.cpp` | The menu: rectangles, text and buttons drawn over the 3D view |
 | `src/process.cpp` | Starts and stops the streamer the menu asks for, and reads what it prints |
 | `src/png.cpp` | Writes screenshots |
+| `src/video.mm` | Records videos of the window, through macOS's H.264 encoder |
+| `tools/make_app.sh` | Wraps the built simulator as `SO-101 Simulator.app` |
+| `tools/make_icon.py` | Draws the app's icon from a picture of the arm (only needed to change it) |
 | `tools/make_font.py` | Draws the menu's letters into `assets/font.pgm` (only needed to change the font) |
 | `src/main.cpp` | Options, the window and the frame loop |
 | `tests/unit_tests.cpp` | The unit tests, built as `simulator_tests` |
