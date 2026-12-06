@@ -75,8 +75,9 @@ const char* const kUsage =
     "                           field of view in degrees (for matching a photo); overrides --view\n"
     "  --click X Y              pretend the mouse was clicked there (window points); may be given several\n"
     "                           times, and the clicks then come 1.5 seconds apart. For testing the menu\n"
-    "  --type TEXT              pretend TEXT was typed, then Enter, once the pretend clicks are done; a\n"
-    "                           \"<\" in it is a press of Backspace. For testing the menu\n"
+    "  --type TEXT              pretend TEXT was typed, then Enter, once the pretend clicks are done. In it\n"
+    "                           \"<\" is Backspace, \"^\" is select all, \"[\" is the left arrow and \"{\" is\n"
+    "                           Shift with the left arrow. For testing the menu\n"
     "  --scroll N               pretend the mouse wheel was turned N notches over the list of recordings\n"
     "                           (negative scrolls down). For testing the menu\n"
     "  --streamer DIR           folder holding stream_angles.py, drive_arm.py and recordings/\n"
@@ -149,7 +150,7 @@ void onScroll(GLFWwindow*, double, double vertical) {
 
 // What has been typed and not yet used, for a name being written in the menu.
 std::string g_typed;
-int g_backspaces = 0;
+std::vector<KeyPress> g_presses;  // the keys that edit rather than type: arrows, Backspace, Cmd-A and so on
 bool g_enter = false, g_escape = false;
 bool g_editing = false;  // a name is being typed: keys are for that, not for the camera or quitting
 
@@ -157,9 +158,24 @@ void onCharacter(GLFWwindow*, unsigned int character) {
     if (character >= 32 && character <= 126) g_typed += static_cast<char>(character);
 }
 
-void onKey(GLFWwindow* window, int key, int, int action, int) {
+void onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
     if (action == GLFW_RELEASE) return;
-    if (key == GLFW_KEY_BACKSPACE) ++g_backspaces;  // also while held down
+    // Editing keys, which also repeat while held down.
+    const bool shift = modifiers & GLFW_MOD_SHIFT, option = modifiers & GLFW_MOD_ALT;
+    const bool command = modifiers & (GLFW_MOD_SUPER | GLFW_MOD_CONTROL);
+    if (key == GLFW_KEY_LEFT) g_presses.push_back({command ? Key::Home : Key::Left, shift, option});
+    if (key == GLFW_KEY_RIGHT) g_presses.push_back({command ? Key::End : Key::Right, shift, option});
+    if (key == GLFW_KEY_HOME || key == GLFW_KEY_UP) g_presses.push_back({Key::Home, shift});
+    if (key == GLFW_KEY_END || key == GLFW_KEY_DOWN) g_presses.push_back({Key::End, shift});
+    if (key == GLFW_KEY_BACKSPACE) g_presses.push_back({Key::Backspace, false, option});
+    if (key == GLFW_KEY_DELETE) g_presses.push_back({Key::Delete, false, option});
+    if (command && key == GLFW_KEY_A) g_presses.push_back({Key::SelectAll});
+    if (command && key == GLFW_KEY_C) g_presses.push_back({Key::Copy});
+    if (command && key == GLFW_KEY_X) g_presses.push_back({Key::Cut});
+    if (command && key == GLFW_KEY_V) {
+        // Pasting is typing whatever is on the clipboard.
+        if (const char* pasted = glfwGetClipboardString(window)) g_typed += pasted;
+    }
     if (action != GLFW_PRESS) return;
     if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) g_enter = true;
     if (key == GLFW_KEY_ESCAPE) {
@@ -695,16 +711,22 @@ int main(int argc, char** argv) {
                 typedYet = true;
                 for (char c : options.type) {
                     if (c == '<') {
-                        ++g_backspaces;
+                        g_presses.push_back({Key::Backspace});
+                    } else if (c == '^') {
+                        g_presses.push_back({Key::SelectAll});
+                    } else if (c == '[') {
+                        g_presses.push_back({Key::Left});
+                    } else if (c == '{') {
+                        g_presses.push_back({Key::Left, true});
                     } else {
                         g_typed += c;
                     }
                 }
                 g_enter = true;
             }
-            ui.keys(g_typed, g_backspaces, g_enter, g_escape);
+            ui.keys(g_typed, g_presses, g_enter, g_escape);
             g_typed.clear();
-            g_backspaces = 0;
+            g_presses.clear();
             g_enter = g_escape = false;
             // While the camera is being turned the pointer is hidden, so nothing should light up under it.
             ui.begin(width, height, static_cast<double>(width) / windowWidth, dragging ? -1 : x, dragging ? -1 : y, clicked,
@@ -1104,6 +1126,8 @@ int main(int argc, char** argv) {
             }
             ui.end();
             g_editing = ui.editing();
+            // What Cmd-C or Cmd-X took from a name goes to the system clipboard.
+            if (const std::string copied = ui.takeCopied(); !copied.empty()) glfwSetClipboardString(window, copied.c_str());
         }
         ++frames;
 

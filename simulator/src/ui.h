@@ -16,6 +16,15 @@ struct Color {
     float r, g, b, a;
 };
 
+// A key that edits text, as opposed to one that types a letter.
+enum class Key { Left, Right, Home, End, Backspace, Delete, SelectAll, Copy, Cut };
+
+struct KeyPress {
+    Key key;
+    bool shift = false;  // held: the selection stretches instead of the cursor just moving
+    bool word = false;   // Left and Right jump a whole word; Backspace and Delete remove one
+};
+
 // The palette, taken from Isaac Sim's default dark style.
 namespace theme {
 const Color panel{0.271f, 0.271f, 0.271f, 1};    // #454545  a panel's background
@@ -38,9 +47,14 @@ public:
     // if it cannot be read or the shader fails.
     bool init(const std::string& fontFile, std::string& error);
 
-    // What was typed since the last frame, for the text box that has the
-    // keyboard. Call before begin().
-    void keys(const std::string& typed, int backspaces, bool enter, bool escape);
+    // What was typed and which editing keys were pressed since the last
+    // frame, for the text box that has the keyboard. Pasted text counts as
+    // typed. Call before begin().
+    void keys(const std::string& typed, const std::vector<KeyPress>& presses, bool enter, bool escape);
+
+    // The text a Copy or Cut key took from a text box this frame, for the
+    // clipboard; empty if there was none. Call after end().
+    std::string takeCopied();
 
     // Starts a frame. Positions and sizes given to the calls below are in
     // window points, measured from the top left; `scale` is how many
@@ -94,14 +108,19 @@ public:
 
     // A one-line text box, 26 points high, holding `text`. A click on it
     // gives it the keyboard; a click anywhere else takes the keyboard away.
-    // While it has the keyboard, typing changes `text` (letters, digits,
-    // spaces, "-" and "_", up to `longest` characters). Returns +1 on the
-    // frame Enter is pressed in it, -1 on the frame Escape is, otherwise 0.
-    // `id` tells one box from another.
+    // While it has the keyboard it edits as a text box usually does: a click
+    // puts the cursor where it lands, a drag or Shift with the arrow keys
+    // selects, a double click selects a word, typing or pasting replaces
+    // what is selected, and the arrow, Home, End, Backspace and Delete keys
+    // do what they do elsewhere. Only letters, digits, spaces, "-" and "_"
+    // go in, up to `longest` characters. Returns +1 on the frame Enter is
+    // pressed in it, -1 on the frame Escape is, otherwise 0. `id` tells one
+    // box from another.
     int textField(int id, double x, double y, double w, std::string& text, size_t longest);
 
-    // Gives the keyboard to the text box with this id, as a click on it would.
-    void focus(int id) { focused_ = id, fieldClicked_ = true; }
+    // Gives the keyboard to the text box with this id, with all its text
+    // selected, ready to be typed over.
+    void focus(int id) { focused_ = id, fieldClicked_ = true, selectAll_ = true; }
 
     // True while a text box has the keyboard, so the keys mean typing and nothing else.
     bool editing() const { return focused_ >= 0; }
@@ -132,8 +151,14 @@ private:
     int focused_ = -1;        // the text box that has the keyboard, or -1
     bool fieldClicked_ = false;
     long frame_ = 0;          // counts frames, to blink the text cursor
-    std::string typed_;
-    int backspaces_ = 0;
+    std::string typed_, copied_;
+    std::vector<KeyPress> presses_;
+    // The focused text box's cursor, and where its selection started; the
+    // selected text is whatever lies between the two.
+    size_t cursor_ = 0, anchor_ = 0;
+    bool selectAll_ = false;      // select everything the next time the focused box is drawn
+    bool selecting_ = false;      // the mouse is being dragged across the focused box
+    double lastClickAt_ = -10;    // when the focused box was last clicked, to spot a double click
     bool enter_ = false, escape_ = false;
 
     // The font picture: characters 32-126, sixteen to a row, one cell each.

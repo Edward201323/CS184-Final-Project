@@ -87,7 +87,11 @@ Starting one from a second terminal still works.
 The camera is free to move, with the simulator window active. A press that
 starts on the menu is a click for the menu; anywhere else it moves the camera.
 While a name is being typed the keys go to the name, not the camera, and Esc
-leaves the name instead of quitting:
+leaves the name instead of quitting. A name box edits like any text box: click
+to place the cursor, drag or hold Shift with the arrow keys to select, double
+click for a word, Cmd-A for all of it, type or paste (Cmd-V) over a selection,
+Cmd-C and Cmd-X to copy and cut, Option with the arrows or Backspace for a
+word at a time. **Rename** selects the whole name, ready to be typed over:
 
 | To | Do |
 | --- | --- |
@@ -108,7 +112,7 @@ The arm stays in its last pose when nothing is arriving.
 | `--live` | Start following the real arm at once, as the menu's Live arm button does |
 | `--play NAME` | Start playing `streamer/recordings/NAME.txt` at once, as clicking it does |
 | `--click X Y` | Pretend the mouse was clicked at that point of the window. Can be given several times; the clicks then come 1.5 seconds apart, the first after 1 second. For testing the menu |
-| `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done; a `<` in it is a press of Backspace. For testing the menu |
+| `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done. In it `<` is Backspace, `^` is select all, `[` is the left arrow and `{` is Shift with the left arrow. For testing the menu |
 | `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
 | `--streamer DIR` | Folder holding `stream_angles.py`, `drive_arm.py` and `recordings/` (default: `streamer/`) |
 | `--pose P L E W R G` | Hold one pose and ignore the socket (no menu): shoulder pan, shoulder lift, elbow flex, wrist flex and wrist roll in degrees, then the gripper as 0 to 1 |

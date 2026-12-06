@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -142,8 +143,14 @@ bool Ui::init(const std::string& fontFile, std::string& error) {
     return true;
 }
 
-void Ui::keys(const std::string& typed, int backspaces, bool enter, bool escape) {
-    typed_ = typed, backspaces_ = backspaces, enter_ = enter, escape_ = escape;
+void Ui::keys(const std::string& typed, const std::vector<KeyPress>& presses, bool enter, bool escape) {
+    typed_ = typed, presses_ = presses, enter_ = enter, escape_ = escape;
+}
+
+std::string Ui::takeCopied() {
+    std::string copied;
+    copied.swap(copied_);
+    return copied;
 }
 
 void Ui::begin(int width, int height, double scale, double mouseX, double mouseY, bool clicked, bool held) {
@@ -330,30 +337,134 @@ bool Ui::toggle(double x, double y, double w, const std::string& label, bool& on
 }
 
 int Ui::textField(int id, double x, double y, double w, std::string& text, size_t longest) {
-    const double height = 26, size = 13;
-    if (clicked_ && hovering(x, y, w, height)) {
+    const double height = 26, size = 13, textLeft = x + 8;
+    // Where in the text a point across the box falls: between which two letters.
+    auto indexAt = [&](double px) {
+        size_t best = 0;
+        double nearest = 1e9;
+        for (size_t i = 0; i <= text.size(); ++i) {
+            const double away = std::abs(textLeft + textWidth(text.substr(0, i), size) - px);
+            if (away < nearest) nearest = away, best = i;
+        }
+        return best;
+    };
+    // The ends of the word, or run of spaces, that `index` is in.
+    auto wordStart = [&](size_t index) {
+        while (index > 0 && (text[index - 1] == ' ') == (text[std::min(index, text.size() - 1)] == ' ')) --index;
+        return index;
+    };
+    auto wordEnd = [&](size_t index) {
+        while (index < text.size() && (text[index] == ' ') == (text[index > 0 ? index - 1 : 0] == ' ')) ++index;
+        return index;
+    };
+
+    const bool inside = hovering(x, y, w, height);
+    if (clicked_ && inside) {
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool again = focused_ == id && now - lastClickAt_ < 0.4;
+        lastClickAt_ = now;
         focused_ = id;
         fieldClicked_ = true;
+        selectAll_ = false;
+        cursor_ = anchor_ = indexAt(mouseX_);
+        if (again && !text.empty()) {  // a double click takes the whole word
+            const size_t on = std::min(cursor_, text.size() - 1);
+            anchor_ = on, cursor_ = on + 1;
+            while (anchor_ > 0 && (text[anchor_ - 1] == ' ') == (text[on] == ' ')) --anchor_;
+            while (cursor_ < text.size() && (text[cursor_] == ' ') == (text[on] == ' ')) ++cursor_;
+        } else {
+            selecting_ = true;
+        }
     }
     const bool mine = focused_ == id;
     int result = 0;
     if (mine) {
-        for (int i = 0; i < backspaces_ && !text.empty(); ++i) text.pop_back();
+        if (selectAll_) anchor_ = 0, cursor_ = text.size(), selectAll_ = false;
+        cursor_ = std::min(cursor_, text.size());
+        anchor_ = std::min(anchor_, text.size());
+        if (!held_) selecting_ = false;
+        if (selecting_ && !clicked_) cursor_ = indexAt(mouseX_);  // dragging stretches the selection
+
+        // Removes what is selected, if anything is. Returns whether it did.
+        auto removeSelection = [&]() {
+            const size_t from = std::min(cursor_, anchor_), to = std::max(cursor_, anchor_);
+            if (from == to) return false;
+            text.erase(from, to - from);
+            cursor_ = anchor_ = from;
+            return true;
+        };
+        for (const KeyPress& press : presses_) {
+            const size_t from = std::min(cursor_, anchor_), to = std::max(cursor_, anchor_);
+            switch (press.key) {
+                case Key::Left:
+                    // With something selected, an unshifted arrow goes to that end of it.
+                    if (!press.shift && from != to) cursor_ = from;
+                    else if (press.word) cursor_ = cursor_ > 0 ? wordStart(cursor_ - 1) : 0;
+                    else if (cursor_ > 0) --cursor_;
+                    if (!press.shift) anchor_ = cursor_;
+                    break;
+                case Key::Right:
+                    if (!press.shift && from != to) cursor_ = to;
+                    else if (press.word) cursor_ = cursor_ < text.size() ? wordEnd(cursor_ + 1) : text.size();
+                    else if (cursor_ < text.size()) ++cursor_;
+                    if (!press.shift) anchor_ = cursor_;
+                    break;
+                case Key::Home:
+                    cursor_ = 0;
+                    if (!press.shift) anchor_ = cursor_;
+                    break;
+                case Key::End:
+                    cursor_ = text.size();
+                    if (!press.shift) anchor_ = cursor_;
+                    break;
+                case Key::Backspace:
+                    if (!removeSelection() && cursor_ > 0) {
+                        const size_t start = press.word ? wordStart(cursor_ - 1) : cursor_ - 1;
+                        text.erase(start, cursor_ - start);
+                        cursor_ = anchor_ = start;
+                    }
+                    break;
+                case Key::Delete:
+                    if (!removeSelection() && cursor_ < text.size()) {
+                        const size_t stop = press.word ? wordEnd(cursor_ + 1) : cursor_ + 1;
+                        text.erase(cursor_, stop - cursor_);
+                    }
+                    break;
+                case Key::SelectAll:
+                    anchor_ = 0, cursor_ = text.size();
+                    break;
+                case Key::Copy:
+                case Key::Cut:
+                    if (from != to) copied_ = text.substr(from, to - from);
+                    if (press.key == Key::Cut) removeSelection();
+                    break;
+            }
+        }
+        // Typing, or pasting, replaces what is selected and goes in at the cursor.
         for (char c : typed_) {
             const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
                                  c == '_' || c == ' ';
-            if (allowed && text.size() < longest) text += c;
+            if (!allowed) continue;
+            removeSelection();
+            if (text.size() >= longest) continue;
+            text.insert(text.begin() + static_cast<long>(cursor_), c);
+            anchor_ = ++cursor_;
         }
         if (enter_) result = 1;
         if (escape_) result = -1;
         if (result) focused_ = -1;
     }
     // A box with a one-pixel outline, blue while it has the keyboard.
-    rect(x, y, w, height, mine ? theme::accent : hovering(x, y, w, height) ? theme::faint : theme::field, 3);
+    rect(x, y, w, height, mine ? theme::accent : inside ? theme::faint : theme::field, 3);
     rect(x + 1, y + 1, w - 2, height - 2, theme::field, 2);
-    this->text(x + 8, y + (height - size * 1.36) / 2, text, size, {1, 1, 1, 1});
-    if (mine && frame_ / 30 % 2 == 0) {  // a cursor after the last letter, blinking
-        rect(x + 8 + textWidth(text, size) + 1, y + 5, 1.5, height - 10, {1, 1, 1, 1});
+    if (mine && cursor_ != anchor_) {  // the selection, behind the letters
+        const double from = textLeft + textWidth(text.substr(0, std::min(cursor_, anchor_)), size);
+        const double to = textLeft + textWidth(text.substr(0, std::max(cursor_, anchor_)), size);
+        rect(from, y + 4, to - from, height - 8, theme::accent, 1);
+    }
+    this->text(textLeft, y + (height - size * 1.36) / 2, text, size, {1, 1, 1, 1});
+    if (mine && (frame_ / 30 % 2 == 0 || selecting_)) {  // the cursor, blinking
+        rect(textLeft + textWidth(text.substr(0, cursor_), size), y + 5, 1.5, height - 10, {1, 1, 1, 1});
     }
     return result;
 }
@@ -361,7 +472,7 @@ int Ui::textField(int id, double x, double y, double w, std::string& text, size_
 void Ui::end() {
     if (clicked_ && !fieldClicked_) focused_ = -1;  // a click elsewhere takes the keyboard away from a text box
     typed_.clear();
-    backspaces_ = 0;
+    presses_.clear();
     enter_ = escape_ = false;
     if (vertices_.empty()) return;
     glViewport(0, 0, width_, height_);
