@@ -34,9 +34,8 @@ a recording plays a bar along the bottom shows how far through it is.
 | Click | What happens |
 | --- | --- |
 | **Live arm** | The on-screen arm follows the real one: move a joint by hand and it moves with you. Read-only; the arm stays free |
-| **Edit servos** | Shows a slider per joint. With **Move the real arm** ticked under it (the default), it first switches the real arm's motors on, and dragging a slider turns that servo there, at no more than 40 degrees a second; **Done: back to rest** folds the arm away and switches the motors off. Unticked, the sliders only pose the arm on screen and the real arm is not touched |
-| **Move the gripper** | Inverse kinematics, on screen only. An orange ball sits at the gripper's tip: drag it in the 3D view and the arm works out its own joint angles to keep the gripper on it, with the sliders showing them. Scroll while dragging to push the ball away or pull it nearer; the Front, Side and Top views make it easy to move it straight. The ball turns red, and the panel says how far short the gripper is, while it is somewhere the arm cannot reach. Let go there and the arm tries other shapes that might reach it; if none does, the ball goes back to the gripper. **Done: back to rest** ends it. The real arm is never moved |
-| **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched; the orange ball of **Move the gripper** is there too, so a motion made by dragging the gripper about can be recorded. Either way **Start** begins a count of 3, 2, 1 in the middle of the view, and nothing is saved until it reaches zero; with the real arm the screen already follows the arm during the count. **Cancel** or Esc calls it off. While it records, a red **REC** marker with a running clock shows at the top of the view. **Stop and save**, or Space, ends it: the box then says "Recording stopped. Saved NAME" with its length, and it is saved as `streamer/recordings/NAME.txt` and joins the list. A slider recording first takes the arm on screen back to rest, with the marker reading "Finishing...". A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
+| **Edit servos / move gripper** | One way to pose the arm, by its joints or by its gripper. It shows a slider per joint, and an orange ball at the gripper's tip. Drag a slider to turn that joint. Or drag the ball in the 3D view and the arm works out its own joint angles to keep the gripper on it (inverse kinematics), with the sliders showing them; scroll while dragging to push the ball away or pull it nearer, and use the Front, Side and Top views to move it straight. The ball turns red, and the panel says how far short the gripper is, while it is somewhere the arm cannot reach. With **Move the real arm** ticked under the button (the default), it first switches the real arm's motors on, and both the sliders and the ball drive the real arm, at no more than 40 degrees a second; **Done** folds the arm away and switches the motors off. Unticked, they only pose the arm on screen, the real arm is not touched, and the arm on screen is kept out of the table |
+| **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched; the orange ball of **Edit servos / move gripper** is there too, so a motion made by dragging the gripper about can be recorded. Either way **Start** begins a count of 3, 2, 1 in the middle of the view, and nothing is saved until it reaches zero; with the real arm the screen already follows the arm during the count. **Cancel** or Esc calls it off. While it records, a red **REC** marker with a running clock shows at the top of the view. **Stop and save**, or Space, ends it: the box then says "Recording stopped. Saved NAME" with its length, and it is saved as `streamer/recordings/NAME.txt` and joins the list. A slider recording first takes the arm on screen back to rest, with the marker reading "Finishing...". A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
 | A name under **Recordings** | Each name has its length beside it, in minutes and seconds. Clicking one opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm (the switch is locked while something is playing). On screen only, **Speed** (0.25x to 2x) and **Loop** set how it plays and can be changed while it does; a bar shows how far it has got, and clicking or dragging on the bar jumps there; **Pause** holds it and **Resume** carries on. Its name is in a box: click the box, or **Rename**, and type a new one (Enter or **Save name** to keep it, Esc or **Cancel** to put the old one back). **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
 | **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
 | **Home**, **Front**, **Side**, **Top** at the foot of the panel | Put the camera in a fixed place: where it started, in front of the arm, at its side, or straight above. Each is the same every time, so pictures taken from one can be compared |
@@ -86,9 +85,8 @@ uses the arm's serial port:
 | Play, with Move the real arm off | `stream_angles.py replay --controls`, sent pause, speed, loop and seek through a pipe |
 | + New recording, with the real arm | `record.py --armed`, sent "go" through a pipe when the countdown ends |
 | + New recording, with the sliders | `record_sliders.py --exact`, sent through a pipe the pose the simulator has moved the pretend arm to |
-| Edit servos, with Move the real arm on | `drive_arm.py`, sent the sliders' pose through a pipe |
-| Edit servos, with it off | `record_sliders.py --no-save --exact`, likewise |
-| Move the gripper | The same again: the solver's joint angles become the pose the pretend arm heads for |
+| Edit servos / move gripper, with Move the real arm on | `drive_arm.py`, sent the pose the sliders show through a pipe, whether a slider or the ball set it |
+| Edit servos / move gripper, with it off | `record_sliders.py --no-save --exact`, sent the pose the simulator has moved the pretend arm to |
 | Play, with Move the real arm on | `play_on_arm.py --from-anywhere`, with the menu's clicks standing in for its Enter and Ctrl-C |
 
 Starting one from a second terminal still works.
@@ -107,7 +105,7 @@ word at a time. **Rename** selects the whole name, ready to be typed over:
 | Move forwards or backwards, the way the camera faces | W or S, or the up or down arrow |
 | Move sideways | A or D, or the left or right arrow |
 | Turn the camera where it stands | Drag with the left mouse button. The pointer is hidden and stays put while you drag |
-| Move the gripper's target | With **Move the gripper** on, drag the orange ball; scroll while dragging for nearer or further |
+| Move the gripper's target | With **Edit servos / move gripper** on, or while recording with the sliders, drag the orange ball; scroll while dragging for nearer or further |
 | Jump to a fixed view | R for where the camera started, 1 for the front, 2 for the side, 3 for the top |
 | Save a picture of the 3D view | P. Shift-P saves the whole window, panel included |
 | Play, pause or carry on | Space. On a recording's page it does what **Play** does; while a recording plays on screen it pauses and resumes; while the real arm plays one it does what **Stop: back to rest** does |
@@ -173,8 +171,8 @@ writes one line for every frame drawn until the simulator quits:
 ## The table
 
 The arm on screen cannot be moved into the platform it stands on, or into the
-ground beside it. This covers everything that moves a pretend arm: **Move the
-gripper**, **Edit servos** with **Move the real arm** unticked, and recording
+ground beside it. This covers everything that moves a pretend arm: **Edit
+servos / move gripper** with **Move the real arm** unticked, and recording
 with the sliders. A slider that would push the arm into the table stops, and
 goes back to where the joint is; the gripper's ball can be dragged onto the
 table but the arm will not follow it through. "The table is in the way" shows
@@ -194,8 +192,12 @@ one at a time, so the arm slides along the table instead of stopping dead.
 The solver for the ball works under the same rule. It does not check the arm
 against itself.
 
-The real arm is not held back by any of this: live view, playback and Edit
-servos on the real arm are unchanged.
+The real arm is not held back in the same way: live view and playback are
+unchanged, and with **Move the real arm** ticked the arm is sent the pose
+asked for and takes its own path there. The ball's solver still refuses a
+pose that the model says is in the table, but the model is only matched to
+the real arm to within a few centimetres at the gripper, so do not rely on it
+to keep the real gripper off the real table.
 
 ```sh
 simulator/build/simulator --check-table NAME
@@ -236,7 +238,9 @@ the frame before, so the arm follows smoothly, but it can be led into a shape
 where a joint is against its limit and the ball is out of reach though another
 shape would reach it. When the ball is let go like that, the solver is run
 again from a spread of other starting shapes and the first that reaches is
-used. The arm is kept out of the table (see "The table" above); nothing
+used. That is done for the arm on screen only: for the real arm a change of
+shape would be a large move nobody asked for, so the ball just goes back to
+the gripper. The arm is kept out of the table (see "The table" above); nothing
 checks for it hitting itself.
 
 ```sh

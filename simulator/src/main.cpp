@@ -830,12 +830,12 @@ int main(int argc, char** argv) {
         std::copy(restPose, restPose + 6, sliderGoal);
     };
 
-    // Inverse kinematics, for the pretend arm the sliders move: a ball marks
-    // where the gripper is wanted. Dragging it in the 3D view works out the
-    // joint angles that put the gripper there, and those become the sliders'
-    // pose, which goes to the same script by the same pipe as if the sliders
-    // had been moved by hand.
-    bool poseByIk = false;       // Pose was started with "Move the gripper", not "Edit servos"
+    // Inverse kinematics, wherever the sliders are: a ball marks where the
+    // gripper is wanted. Dragging it in the 3D view works out the joint
+    // angles that put the gripper there, and those become the sliders' pose,
+    // which goes to the same script by the same pipe as if the sliders had
+    // been moved by hand. So with Edit servos driving the real arm, the ball
+    // drives the real arm too.
     Vec3 ikTarget;               // where the ball is, in the world
     Vec3 ikGrabOffset;           // from the point of the ball's plane under the pointer to the ball's centre
     bool ikGrabbed = false;      // the ball is being dragged
@@ -1082,8 +1082,8 @@ int main(int argc, char** argv) {
         // The ball that marks where the gripper is wanted: a press that starts
         // on it picks it up, and it is held until the button comes up.
         const double viewPoints = menuShown ? windowWidth - kPanelWidth : windowWidth;  // the 3D view's width
-        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && !finishing &&
-                          (source == Source::Pose || source == Source::Compose);
+        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && !finishing && !askedToFinish &&
+                          (source == Source::Pose || source == Source::Compose || source == Source::Edit);
         const bool ikLetGo = ikGrabbed && (!held || !ikOn);
         if (ikLetGo) ikGrabbed = false;
         ikHover = false;
@@ -1166,9 +1166,16 @@ int main(int argc, char** argv) {
                 // From the pose the sliders already ask for, a few steps towards the ball. The
                 // ball has moved only a little since the last frame, so a few are enough.
                 ikMiss = solveIk(robot, goal, chain, tipLink, ikTarget, 20, depthOf);
+                double before[6];
+                std::copy(sliderGoal, sliderGoal + 6, before);
                 adoptGoal(goal);
+                // The pretend arm is stepped towards that pose below. The real arm's
+                // script is sent it at once, as when a slider is moved, and takes
+                // the arm there at its own capped speed.
+                if (source == Source::Edit && !std::equal(before, before + 6, sliderGoal)) sendGoal();
             } else {
-                if (ikLetGo && ikMiss > 0.003) {
+                // Not for the real arm: changing to another shape is a large move nobody asked for.
+                if (ikLetGo && ikMiss > 0.003 && source != Source::Edit) {
                     // Let go with the gripper short of the ball: the arm may be able to get
                     // there in a different shape from the one it was dragged into. Try for one.
                     if (solveIkAnywhere(robot, goal, chain, tipLink, ikTarget, 16, depthOf) < 0.003 && depthOf(goal) <= 0) adoptGoal(goal);
@@ -1561,8 +1568,7 @@ int main(int argc, char** argv) {
             } else if (source == Source::Pose && finishing) {
                 status = "Going back to rest...";
             } else if (source == Source::Pose) {
-                status = poseByIk ? "Move the gripper, on screen only. Drag the orange ball; the real arm is not touched."
-                                  : "Edit servos, on screen only. The sliders move the arm on screen; the real arm is not touched.";
+                status = "Edit servos, on screen only. Move the sliders or drag the orange ball; the real arm is not touched.";
             } else if (!notice.empty()) {
                 status = notice;
                 warn = noticeIsError;
@@ -1667,7 +1673,8 @@ int main(int argc, char** argv) {
                     if (wide("Stop: back to rest")) askToFinish();
                 } else if (haveRanges) {
                     drawSliders();
-                    if (wide("Done: back to rest")) askToFinish();
+                    drawTarget();
+                    if (wide("Done")) askToFinish();
                 }
             } else if (page == Page::ConfirmEdit || page == Page::ConfirmArmPlayback) {
                 const bool edit = page == Page::ConfirmEdit;
@@ -1708,7 +1715,7 @@ int main(int argc, char** argv) {
             } else if (source == Source::Pose) {
                 if (haveRanges) drawSliders();
                 drawTarget();
-                if (wide("Done: back to rest")) beginFinish();
+                if (wide("Done")) beginFinish();
             } else if (page == Page::NewRecording) {
                 // How to make it: by moving the real arm by hand, or with the sliders on screen.
                 if (ui.button(left, at, 64, 22, "< Back", false)) page = Page::Main;
@@ -1882,26 +1889,19 @@ int main(int argc, char** argv) {
                 }
                 if (ui.section(left, at, inner, "Control", openControl)) {
                     at += 30;
-                    // With the box ticked the sliders drive the real arm, which needs a
-                    // yes first because it switches the motors on. Unticked, they only
-                    // pose the arm on screen.
-                    if (wide("Edit servos")) {
+                    // One way to pose the arm: a slider for each servo, and a ball at the
+                    // gripper to drag about, which works the sliders by inverse kinematics.
+                    // With the box ticked both drive the real arm, which needs a yes first
+                    // because it switches the motors on. Unticked, they only pose the arm on screen.
+                    if (wide("Edit servos / move gripper")) {
                         if (editRealArm) {
                             page = Page::ConfirmEdit;
                         } else {
-                            poseByIk = false;
                             startSource(Source::Pose, "");
                         }
                     }
                     ui.toggle(left + pad, at, inner - 2 * pad, "Move the real arm", editRealArm, source == Source::None);
                     at += 28;
-                    // Inverse kinematics: a ball at the gripper to drag about, and the arm
-                    // on screen follows it. The same sliders, worked by the solver; the real arm is never moved.
-                    if (wide("Move the gripper")) {
-                        poseByIk = true;
-                        startSource(Source::Pose, "");
-                    }
-                    at += 2;
                 } else {
                     at += 28;
                 }
@@ -1988,7 +1988,7 @@ int main(int argc, char** argv) {
             if (source == Source::Record || source == Source::Compose) following = "Recording " + playing;
             if (countdownUntil > 0) following = "Getting ready: " + countingFor;
             if (source == Source::Edit) following = "Edit servos";
-            if (source == Source::Pose) following = poseByIk ? "Move the gripper" : "Edit servos, on screen";
+            if (source == Source::Pose) following = "Edit servos, on screen";
             if (source == Source::ArmPlayback) following = "Playing " + playing + " on the arm";
             double chipLeft = 10;
             std::vector<std::string> chips = {"Perspective", following};
