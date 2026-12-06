@@ -4,3 +4,4 @@ __pycache__/
 context/
 simulator/build/
 streamer/drive_arm.log
+screenshots/

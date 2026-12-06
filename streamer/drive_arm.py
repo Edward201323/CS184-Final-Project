@@ -56,7 +56,8 @@ class Logged:
 
     def write(self, text: str) -> int:
         for line in text.splitlines():
-            if line.strip():
+            # Not the twice-a-second voltage for the menu: the log has its own line every second.
+            if line.strip() and not line.startswith("SUPPLY "):
                 note(self.log, line)
         return self.stream.write(text)
 
@@ -251,6 +252,7 @@ def main() -> int:
     except OSError:
         log = None
     sys.stdout, sys.stderr = Quiet(sys.stdout), Quiet(sys.stderr)
+    P.LIVE = True  # the menu shows the supply voltage while the motors are on
     if log:
         sys.stdout, sys.stderr = Logged(sys.stdout, log), Logged(sys.stderr, log)
     try:

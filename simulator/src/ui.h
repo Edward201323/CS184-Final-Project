@@ -100,6 +100,13 @@ public:
     // another while it is dragged.
     bool slider(int id, double x, double y, double w, const std::string& label, const std::string& value, double& fraction);
 
+    // A thin bar that fills from the left, in a row 16 points high, showing
+    // how far along something is. `fraction` is how full it is, 0 to 1. With
+    // `seekable`, clicking or dragging on it changes `fraction`, and it
+    // returns true while that is happening. `id` tells one bar from another
+    // while it is dragged; it shares its numbers with the sliders.
+    bool progress(int id, double x, double y, double w, double& fraction, bool seekable);
+
     // A tick box as one row, 22 points high: `label` on the left, the box on
     // the right, ticked when `on`. A click anywhere on the row flips it.
     // Returns true if it was flipped this frame. With `enabled` false it is

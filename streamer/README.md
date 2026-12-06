@@ -98,6 +98,12 @@ once. It also goes back to rest if the simulator quits or crashes. Like
 
 `python streamer/test_drive_arm.py` runs all of this against a simulated arm.
 
+Started by the simulator's menu, `drive_arm.py` and `play_on_arm.py` also
+print `SUPPLY 4.8 3.9` twice a second (the supply voltage now, and its lowest
+so far), which the menu shows while the motors are on, and `play_on_arm.py`
+prints `AT 7.25 24.80` (seconds into the recording, and its length) for the
+menu's progress bar. Neither is printed when they are run from a terminal.
+
 ## Stream to the simulator
 
 From the project folder:
@@ -121,6 +127,14 @@ gently and no faster than 60 degrees per second; a recording that did not
 start at rest goes to the rest position below instead. These last samples are
 worked out by `replay`, not measured, and `--speed` does not change them.
 `--no-return` leaves them out and stops at the recording's last pose.
+
+`replay --controls` is how the simulator's menu runs a replay. It then takes
+commands on its standard input, one to a line (`pause`, `resume`, `speed 2`,
+`loop 1`, `loop 0`, `seek 12.5` for 12.5 seconds into the recording), and
+prints where it is about ten times a second as `AT 7.25 24.80 playing`:
+seconds in, the recording's length, then `playing`, `paused` or `returning`.
+It stops if whatever is sending the commands goes away.
+`python streamer/test_replay_controls.py` checks all of that without the arm.
 
 The simulator is `simulator/build/simulator`; see `simulator/README.md`.
 `listen` stands in for it: run it in a second terminal to see the sample rate,

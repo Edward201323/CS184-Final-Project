@@ -318,6 +318,26 @@ bool Ui::slider(int id, double x, double y, double w, const std::string& label, 
     return changed;
 }
 
+bool Ui::progress(int id, double x, double y, double w, double& fraction, bool seekable) {
+    const double height = 16, bar = 6;
+    const bool over = seekable && hovering(x, y, w, height);
+    if (clicked_ && over) draggedSlider_ = id;
+    bool changed = false;
+    if (seekable && draggedSlider_ == id && (held_ || clicked_)) {
+        double wanted = (mouseX_ - x) / w;
+        wanted = wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
+        changed = wanted != fraction;
+        fraction = wanted;
+    }
+    const bool lit = seekable && (draggedSlider_ == id || over);
+    const double top = y + (height - bar) / 2;
+    rect(x, top, w, bar, theme::field, bar / 2);
+    if (fraction > 0) rect(x, top, std::max(bar, w * fraction), bar, theme::accent, bar / 2);
+    // A knob where it has got to, while the pointer is on it: something to take hold of.
+    if (lit) rect(x + w * fraction - 5, y + height / 2 - 5, 10, 10, {1, 1, 1, 1}, 5);
+    return changed;
+}
+
 bool Ui::toggle(double x, double y, double w, const std::string& label, bool& on, bool enabled) {
     const double height = 22, box = 14, size = 12;
     const bool hovered = enabled && hovering(x, y, w, height);

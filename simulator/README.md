@@ -28,21 +28,28 @@ after NVIDIA Isaac Sim's panels: its three sections (Source, Control,
 Recordings) fold away when their headers are clicked. Over the 3D view, the
 top left says what the on-screen arm is following, the top right shows frames
 per second (and samples per second and latency while samples are arriving),
-and the bottom left shows which way the world's X, Y and Z axes point.
+the bottom left shows which way the world's X, Y and Z axes point, and while
+a recording plays a bar along the bottom shows how far through it is.
 
 | Click | What happens |
 | --- | --- |
 | **Live arm** | The on-screen arm follows the real one: move a joint by hand and it moves with you. Read-only; the arm stays free |
 | **Edit servos** | Shows a slider per joint. With **Move the real arm** ticked under it (the default), it first switches the real arm's motors on, and dragging a slider turns that servo there, at no more than 40 degrees a second; **Done: back to rest** folds the arm away and switches the motors off. Unticked, the sliders only pose the arm on screen and the real arm is not touched |
 | **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched. Either way it is saved as `streamer/recordings/NAME.txt` when you click **Stop and save**, and joins the list. A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
-| A name under **Recordings** | Opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm (the switch is locked while something is playing). Its name is in a box: click the box, or **Rename**, and type a new one (Enter or **Save name** to keep it, Esc or **Cancel** to put the old one back). **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
+| A name under **Recordings** | Each name has its length beside it, in minutes and seconds. Clicking one opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm (the switch is locked while something is playing). On screen only, **Speed** (0.25x to 2x) and **Loop** set how it plays and can be changed while it does; a bar shows how far it has got, and clicking or dragging on the bar jumps there; **Pause** holds it and **Resume** carries on. Its name is in a box: click the box, or **Rename**, and type a new one (Enter or **Save name** to keep it, Esc or **Cancel** to put the old one back). **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
 | **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
+| **Home**, **Front**, **Side**, **Top** at the foot of the panel | Put the camera in a fixed place: where it started, in front of the arm, at its side, or straight above. Each is the same every time, so pictures taken from one can be compared |
+| **Save a picture of the view** | Saves the 3D view, without the panel or the words over it, as `screenshots/so101-DATE-TIME.png` in the project folder. The file's name shows over the view for a moment |
 
 The box at the top of the panel says what is happening, or how the last thing
 ended, for example that the arm is not plugged in; anything that needs a
 second look is in amber. While the real arm is being driven the on-screen arm keeps
 showing where the real arm actually is, not where it was told to go, and what
-the driving script says is also printed in the terminal as `[arm] ...`.
+the driving script says is also printed in the terminal as `[arm] ...`. Under
+the box, **Supply** shows the arm's supply voltage as it is now and at its
+lowest since the motors came on. It turns amber below 4.2 V: the servos cut
+out below 4.0 V, and a supply that sags that far is what has made the arm let
+go in the past.
 `simulator/build/simulator --live` and `--play NAME` start with a source
 already picked.
 
@@ -75,7 +82,7 @@ uses the arm's serial port:
 | Menu item | Script |
 | --- | --- |
 | Live arm | `stream_angles.py live` |
-| Play, with Move the real arm off | `stream_angles.py replay` |
+| Play, with Move the real arm off | `stream_angles.py replay --controls`, sent pause, speed, loop and seek through a pipe |
 | + New recording, with the real arm | `record.py` |
 | + New recording, with the sliders | `record_sliders.py`, sent the sliders' pose through a pipe |
 | Edit servos, with Move the real arm on | `drive_arm.py`, sent the sliders' pose through a pipe |
@@ -98,11 +105,17 @@ word at a time. **Rename** selects the whole name, ready to be typed over:
 | Move forwards or backwards, the way the camera faces | W or S, or the up or down arrow |
 | Move sideways | A or D, or the left or right arrow |
 | Turn the camera where it stands | Drag with the left mouse button. The pointer is hidden and stays put while you drag |
+| Jump to a fixed view | R for where the camera started, 1 for the front, 2 for the side, 3 for the top |
+| Save a picture of the 3D view | P. Shift-P saves the whole window, panel included |
+| Play, pause or carry on | Space. On a recording's page it does what **Play** does; while a recording plays on screen it pauses and resumes; while the real arm plays one it does what **Stop: back to rest** does |
+| Delete a recording | Delete or Backspace on its page, then Enter to confirm or Esc to keep it |
 
-Esc or
-closing the window quits. The title bar shows samples received per
+Esc says no to a question the menu is asking; otherwise Esc or
+closing the window quits. The pictures are not compressed, so each is about
+10 MB; `screenshots/` is ignored by git. The title bar shows samples received per
 second, frames per second, how old the newest sample was when a frame picked
-it up, and how many samples were lost. The same figures are printed on exit.
+it up, and how many samples were lost. The same figures are printed on exit,
+with the median frame time, its 95th percentile and the longest frame.
 The arm stays in its last pose when nothing is arriving.
 
 ## Options
@@ -113,6 +126,9 @@ The arm stays in its last pose when nothing is arriving.
 | `--play NAME` | Start playing `streamer/recordings/NAME.txt` at once, as clicking it does |
 | `--click X Y` | Pretend the mouse was clicked at that point of the window. Can be given several times; the clicks then come 1.5 seconds apart, the first after 1 second. For testing the menu |
 | `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done. In it `<` is Backspace, `^` is select all, `[` is the left arrow and `{` is Shift with the left arrow. For testing the menu |
+| `--press KEYS` | Pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend clicks are done: `r`, `1`, `2`, `3`, `p` and a space as themselves, `P` for Shift-P, `<` for Delete, `!` for Enter, `~` for Esc. For testing the menu |
+| `--frame-log FILE.csv` | Write one line per frame, for plotting: see "Frame log" below |
+| `--screenshots DIR` | Where the P key saves its pictures (default: `screenshots/` in the project folder) |
 | `--scroll N` | Pretend the mouse wheel was turned N notches over the list of recordings (negative scrolls down). For testing the menu |
 | `--streamer DIR` | Folder holding `stream_angles.py`, `drive_arm.py` and `recordings/` (default: `streamer/`) |
 | `--pose P L E W R G` | Hold one pose and ignore the socket (no menu): shoulder pan, shoulder lift, elbow flex, wrist flex and wrist roll in degrees, then the gripper as 0 to 1 |
@@ -130,6 +146,22 @@ For example, the real arm's rest position seen from the other side:
 ```sh
 simulator/build/simulator --pose 1.6 -94.2 96.7 78.7 86.4 0.13 --view 125 20
 ```
+
+## Frame log
+
+```sh
+simulator/build/simulator --frame-log frames.csv
+```
+
+writes one line for every frame drawn until the simulator quits:
+
+| Column | What it is |
+| --- | --- |
+| `t_s` | When the frame started, in seconds since the simulator did |
+| `frame_ms` | From this frame's start to the next one's: the frame time. 1000 divided by it is the frame rate at that moment |
+| `work_ms` | How long the program itself spent on the frame (reading the socket, kinematics, handing the drawing to OpenGL, the menu) before it waited for the screen. The graphics card's own time is not in it |
+| `sample_seq` | The sequence number of the sample the frame drew, if a new one had arrived; empty if not |
+| `sample_age_ms` | How old that sample was when the frame picked it up: the time since the streamer stamped it, which for the live arm is just before the motors were read |
 
 ## Check the forward kinematics
 

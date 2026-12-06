@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <map>
 #include <string>
@@ -47,6 +49,9 @@ struct Options {
     std::vector<std::pair<double, double>> clicks;  // --click X Y: pretend mouse clicks, for testing the menu
     double scroll = 0;        // --scroll N: pretend the wheel was turned this many notches over the list
     std::string type;         // --type TEXT: pretend this was typed, then Enter, after the pretend clicks
+    std::string press;        // --press KEYS: pretend these shortcut keys were pressed, after the pretend clicks
+    std::string frameLog;     // --frame-log FILE: write every frame's timing to this file
+    std::string screenshots;  // --screenshots DIR: where the P key saves its pictures
     int port = 18400;
     bool fixedPose = false;
     double pose[6] = {};                  // in datagram units: radians, gripper 0-1
@@ -61,8 +66,8 @@ struct Options {
 const char* const kUsage =
     "Usage: simulator [options]\n"
     "  (no options)             draw the arm and move it from the socket; pick a source from the menu\n"
-    "                           (W A S D or the arrow keys move the camera, dragging the mouse turns it,\n"
-    "                           Esc quits)\n"
+    "                           (W A S D or the arrow keys move the camera, dragging the mouse turns it;\n"
+    "                           R, 1, 2, 3 pick a view, P saves a picture, Space plays or pauses, Esc quits)\n"
     "  --live                   start following the real arm at once, as the menu's Live arm button does\n"
     "  --play NAME              start playing streamer/recordings/NAME.txt at once, as clicking it does\n"
     "  --port N                 UDP port on 127.0.0.1 to listen on (default 18400)\n"
@@ -80,6 +85,12 @@ const char* const kUsage =
     "                           Shift with the left arrow. For testing the menu\n"
     "  --scroll N               pretend the mouse wheel was turned N notches over the list of recordings\n"
     "                           (negative scrolls down). For testing the menu\n"
+    "  --press KEYS             pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend\n"
+    "                           clicks are done: r 1 2 3 p and the space as themselves, P for Shift-P,\n"
+    "                           \"<\" for Delete, \"!\" for Enter, \"~\" for Esc. For testing the menu\n"
+    "  --frame-log FILE.csv     write one line per frame: when it started, how long it lasted, how long the\n"
+    "                           program worked on it, and the age of the sample it drew\n"
+    "  --screenshots DIR        where the P key saves its pictures (default: screenshots/ in the project folder)\n"
     "  --streamer DIR           folder holding stream_angles.py, drive_arm.py and recordings/\n"
     "  --dump-fk                print every link's transform for the pose and quit (no window)\n"
     "  --urdf FILE              robot description to load\n"
@@ -119,6 +130,12 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.clicks.push_back({x, std::atof(argv[++i])});
         } else if (flag == "--type" && left >= 1) {
             options.type = argv[++i];
+        } else if (flag == "--press" && left >= 1) {
+            options.press = argv[++i];
+        } else if (flag == "--frame-log" && left >= 1) {
+            options.frameLog = argv[++i];
+        } else if (flag == "--screenshots" && left >= 1) {
+            options.screenshots = argv[++i];
         } else if (flag == "--scroll" && left >= 1) {
             options.scroll = std::atof(argv[++i]);
         } else if (flag == "--streamer" && left >= 1) {
@@ -141,6 +158,38 @@ double roughnessOf(const std::string& material) {
     return 0.52;                             // 3D-printed parts: a satin finish
 }
 
+// How long a recording lasts, in seconds: the time of its last sample less
+// that of its first. 0 if it cannot be read or holds no samples.
+double recordingSeconds(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    // The second field of a sample's line is its time.
+    auto timeOf = [](const std::string& line, double& t) {
+        return !line.empty() && line[0] != '#' && std::sscanf(line.c_str(), "%*s %lf", &t) == 1;
+    };
+    std::string line;
+    double first = 0, last = 0;
+    bool found = false;
+    while (!found && std::getline(file, line)) found = timeOf(line, first);
+    if (!found) return 0;
+    // The last sample is at the very end: only the file's last kilobyte is read for it.
+    file.clear();
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg(), from = std::max<std::streamoff>(0, size - 1024);
+    file.seekg(from);
+    if (from > 0) std::getline(file, line);  // what is left of a line that began before this
+    last = first;
+    while (std::getline(file, line)) timeOf(line, last);
+    return std::max(0.0, last - first);
+}
+
+// Seconds as minutes and seconds, the way a player shows them: 0:07, 1:25.
+std::string clockTime(double seconds) {
+    const int whole = static_cast<int>(std::max(0.0, seconds));
+    char words[32];
+    std::snprintf(words, sizeof words, "%d:%02d", whole / 60, whole % 60);
+    return words;
+}
+
 // How far the mouse wheel or trackpad has been scrolled and not yet used, in wheel notches; up is positive.
 double g_scrolled = 0;
 
@@ -153,6 +202,8 @@ std::string g_typed;
 std::vector<KeyPress> g_presses;  // the keys that edit rather than type: arrows, Backspace, Cmd-A and so on
 bool g_enter = false, g_escape = false;
 bool g_editing = false;  // a name is being typed: keys are for that, not for the camera or quitting
+// Shortcut keys pressed and not yet used: the key, and whether Shift was held with it.
+std::vector<std::pair<int, bool>> g_shortcuts;
 
 void onCharacter(GLFWwindow*, unsigned int character) {
     if (character >= 32 && character <= 126) g_typed += static_cast<char>(character);
@@ -178,13 +229,18 @@ void onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
     }
     if (action != GLFW_PRESS) return;
     if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) g_enter = true;
-    if (key == GLFW_KEY_ESCAPE) {
-        // Escape leaves a name being typed; otherwise it quits.
-        if (g_editing) {
-            g_escape = true;
-        } else {
-            glfwSetWindowShouldClose(window, GLFW_TRUE);
-        }
+    // While a name is being typed every key belongs to that, and Escape leaves it.
+    if (g_editing) {
+        if (key == GLFW_KEY_ESCAPE) g_escape = true;
+        return;
+    }
+    // Otherwise these are shortcuts; the frame loop decides what each one does.
+    if (command) return;  // Cmd-Q and the like are not ours
+    if (key == GLFW_KEY_KP_ENTER) key = GLFW_KEY_ENTER;
+    if (key == GLFW_KEY_BACKSPACE) key = GLFW_KEY_DELETE;
+    for (int shortcut : {GLFW_KEY_ESCAPE, GLFW_KEY_ENTER, GLFW_KEY_SPACE, GLFW_KEY_DELETE, GLFW_KEY_R, GLFW_KEY_P,
+                         GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3}) {
+        if (key == shortcut) g_shortcuts.push_back({key, shift});
     }
 }
 
@@ -301,7 +357,8 @@ int main(int argc, char** argv) {
     glfwSetKeyCallback(window, onKey);
     glfwSetScrollCallback(window, onScroll);
     glfwSetCharCallback(window, onCharacter);
-    std::printf("W A S D or the arrow keys move the camera; drag with the mouse to turn it. Esc quits.\n");
+    std::printf("W A S D or the arrow keys move the camera; drag with the mouse to turn it. R, 1, 2, 3 pick a view,\n"
+                "P saves a picture, Space plays or pauses. Esc quits.\n");
 
     Renderer renderer;
     if (!renderer.init(error)) {
@@ -370,6 +427,56 @@ int main(int argc, char** argv) {
         pitch = std::asin(toward.z);
         scene.verticalFov = c[6] * kDegrees;
     }
+    // The views the R, 1, 2 and 3 keys and the panel's View buttons jump to.
+    // Each is the same every time, so pictures taken from one can be compared.
+    const Vec3 homeEye = scene.eye;
+    const double homeHeading = heading, homePitch = pitch;
+    auto lookFrom = [&](double azimuth, double elevation) {  // degrees around and above the arm, a metre away
+        const double a = azimuth * kDegrees, e = elevation * kDegrees;
+        scene.eye = lookedAt + Vec3{std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e)};
+        heading = std::atan2(lookedAt.y - scene.eye.y, lookedAt.x - scene.eye.x);
+        pitch = -e;
+    };
+    enum View { kHome, kFront, kSide, kTop };
+    auto setView = [&](int view) {
+        if (view == kHome) scene.eye = homeEye, heading = homeHeading, pitch = homePitch;  // where it started
+        if (view == kFront) lookFrom(0, 12);    // from in front of the arm, looking back at it
+        if (view == kSide) lookFrom(-90, 12);   // from its right-hand side: the arm reaches towards the right of the picture
+        if (view == kTop) lookFrom(-90, 89);    // from straight above, the same way up as the side view
+    };
+
+    // Pictures the P key saves go in one folder, named by the time they were taken.
+    std::filesystem::path shotsDir = options.screenshots;
+    if (options.screenshots.empty()) {
+        std::filesystem::path scripts = options.streamerDir;
+        if (!scripts.has_filename()) scripts = scripts.parent_path();  // a trailing slash
+        shotsDir = scripts.parent_path() / "screenshots";
+    }
+    // Saves the bottom-left `w` by `h` pixels of what has been drawn so far.
+    // Returns the file's name, or an empty string if it could not be written.
+    auto savePicture = [&](int w, int h) {
+        std::error_code ignored;
+        std::filesystem::create_directories(shotsDir, ignored);
+        const std::time_t now = std::time(nullptr);
+        std::tm local{};
+        localtime_r(&now, &local);
+        char stamp[40];
+        std::strftime(stamp, sizeof stamp, "so101-%Y%m%d-%H%M%S", &local);
+        std::string name = std::string(stamp) + ".png";
+        for (int copy = 2; std::filesystem::exists(shotsDir / name); ++copy) {  // a second one in the same second
+            name = std::string(stamp) + "-" + std::to_string(copy) + ".png";
+        }
+        if (!writePng((shotsDir / name).string(), w, h, renderer.readPixels(w, h))) {
+            std::fprintf(stderr, "Could not save %s\n", (shotsDir / name).string().c_str());
+            return std::string();
+        }
+        std::printf("Saved %s\n", (shotsDir / name).string().c_str());
+        return name;
+    };
+    int wantPicture = 0;  // 1: the 3D view by itself; 2: the whole window, panel and all
+    std::string toast;    // a few words shown over the view for a moment, such as a saved picture's name
+    double toastUntil = 0;
+
     double movedAt = glfwGetTime();
     double mouseX = 0, mouseY = 0;
     bool dragging = false;
@@ -406,6 +513,18 @@ int main(int argc, char** argv) {
     const std::string recordingsDir = options.streamerDir + "/recordings";
     const std::string port = std::to_string(options.port);
     std::vector<std::string> recordings;  // names, newest first
+    // How long each recording lasts, in seconds, and when its file was last written: read again only if that changes.
+    std::map<std::string, std::pair<std::filesystem::file_time_type, double>> lengths;
+    // Playback on screen: the settings, and where stream_angles.py says it has got to.
+    double playSpeed = 1;        // times the recorded speed
+    bool playLoop = false;       // start again after the end
+    bool playPaused = false;
+    double playAt = 0, playTotal = 0;  // seconds into the recording, and its length; 0 until the player says
+    double playHeardAt = 0;      // when it last said so
+    double toldAt = -10;         // when the player was last told to pause or jump: what it said just before is out of date
+    // The real arm's supply voltage while its motors are on: now, and the lowest so far. 0 until the script says.
+    double liveVolts = 0, lowestVolts = 0;
+    const double kLowVolts = 4.2;  // below this the motor scripts wait for the supply; the servos cut out below 4.0
     double scannedAt = -10, recordStartedAt = 0;
     size_t firstShown = 0;       // how far the list of recordings is scrolled, in rows
     double scrollLeftOver = options.scroll;  // wheel movement not yet turned into whole rows
@@ -442,6 +561,8 @@ int main(int argc, char** argv) {
         armStatus = "Connecting to the arm...";
         armProblem.clear();
         armVoltage.clear();
+        playPaused = false;
+        playAt = playTotal = liveVolts = lowestVolts = 0;
         std::string problem;
         const bool withMotors = kind == Source::Edit || kind == Source::ArmPlayback;
         if (streamer.start(command, problem, withMotors)) {
@@ -458,7 +579,12 @@ int main(int argc, char** argv) {
         if (kind == Source::Live) {
             start(kind, name, {scripts + "/stream_angles.py", "--udp-port", port, "live"});
         } else if (kind == Source::Recording) {
-            start(kind, name, {scripts + "/stream_angles.py", "--udp-port", port, "replay", recordingsDir + "/" + name + ".txt"});
+            // --controls: it takes pause, speed, loop and seek from the menu, and says how far it has got.
+            std::vector<std::string> command = {scripts + "/stream_angles.py", "--udp-port", port, "replay",
+                                                recordingsDir + "/" + name + ".txt", "--controls", "--speed",
+                                                std::to_string(playSpeed)};
+            if (playLoop) command.push_back("--loop");
+            start(kind, name, command);
         } else if (kind == Source::Record) {
             start(kind, name, {scripts + "/record.py", name, "--udp-port", port});
             recordStartedAt = glfwGetTime();
@@ -486,7 +612,13 @@ int main(int argc, char** argv) {
             streamer.interrupt();
         }
         askedToFinish = true;
+        playTotal = 0;  // no longer playing the recording
         armStatus = "Going back to rest...";
+    };
+    auto togglePause = [&]() {
+        playPaused = !playPaused;
+        toldAt = glfwGetTime();
+        streamer.send(playPaused ? "pause\n" : "resume\n");
     };
     // The first name of the form take-01, take-02, ... that is not taken.
     auto nextTakeName = [&]() {
@@ -511,6 +643,20 @@ int main(int argc, char** argv) {
     const double started = glfwGetTime();
     double statusAt = started;
     bool saved = false;
+    // Every frame's length, for the summary when the simulator quits, and with --frame-log a line per frame in a file.
+    std::vector<double> frameTimes;  // milliseconds from one frame's start to the next's
+    double lastFrameStart = -1, workMs = 0, drawnAge = 0;
+    long long drawnSeq = -1;  // the sample a frame picked up, if it picked one up
+    std::FILE* frameLog = nullptr;
+    if (!options.frameLog.empty()) {
+        frameLog = std::fopen(options.frameLog.c_str(), "w");
+        if (!frameLog) {
+            std::fprintf(stderr, "Could not write %s\n", options.frameLog.c_str());
+            glfwTerminate();
+            return 1;
+        }
+        std::fprintf(frameLog, "t_s,frame_ms,work_ms,sample_seq,sample_age_ms\n");
+    }
     // There is no monitor at all while the screen is asleep, and GLFW crashes if asked about one.
     GLFWmonitor* monitor = glfwGetPrimaryMonitor();
     const GLFWvidmode* screen = monitor ? glfwGetVideoMode(monitor) : nullptr;
@@ -527,8 +673,49 @@ int main(int argc, char** argv) {
             glfwSetWindowShouldClose(window, GLFW_FALSE);
         }
         const double frameStart = glfwGetTime();
+        if (lastFrameStart >= 0) {
+            // The frame before this one is over: that is how long it lasted.
+            const double frameMs = (frameStart - lastFrameStart) * 1000;
+            frameTimes.push_back(frameMs);
+            if (frameLog) {
+                std::fprintf(frameLog, "%.4f,%.3f,%.3f,", lastFrameStart - started, frameMs, workMs);
+                if (drawnSeq >= 0) {
+                    std::fprintf(frameLog, "%lld,%.3f\n", drawnSeq, drawnAge * 1000);
+                } else {
+                    std::fprintf(frameLog, ",\n");  // no new sample arrived for it
+                }
+            }
+        }
+        lastFrameStart = frameStart;
+        drawnSeq = -1;
 
         glfwPollEvents();
+
+        // Shortcut keys pressed since the last frame. The ones for the camera
+        // and for pictures are dealt with here; the menu has the rest.
+        std::vector<std::pair<int, bool>> shortcuts;
+        shortcuts.swap(g_shortcuts);
+        // --press: as if these had been pressed, one every 1.5 seconds after the last pretend click.
+        static size_t pressesDone = 0;
+        if (pressesDone < options.press.size() && frameStart - started >= 1.0 + 1.5 * (options.clicks.size() + pressesDone)) {
+            const char c = options.press[pressesDone++];
+            const std::map<char, int> keys = {{'r', GLFW_KEY_R}, {'1', GLFW_KEY_1}, {'2', GLFW_KEY_2},      {'3', GLFW_KEY_3},
+                                              {'p', GLFW_KEY_P}, {'P', GLFW_KEY_P}, {' ', GLFW_KEY_SPACE},  {'<', GLFW_KEY_DELETE},
+                                              {'!', GLFW_KEY_ENTER}, {'~', GLFW_KEY_ESCAPE}};
+            if (keys.count(c)) shortcuts.push_back({keys.at(c), c == 'P'});
+        }
+        bool keySpace = false, keyDelete = false, keyEnter = false, keyEscape = false;
+        for (const auto& [key, shift] : shortcuts) {
+            if (key == GLFW_KEY_R) setView(kHome);
+            if (key == GLFW_KEY_1) setView(kFront);
+            if (key == GLFW_KEY_2) setView(kSide);
+            if (key == GLFW_KEY_3) setView(kTop);
+            if (key == GLFW_KEY_P) wantPicture = shift ? 2 : 1;
+            keySpace = keySpace || key == GLFW_KEY_SPACE;
+            keyDelete = keyDelete || key == GLFW_KEY_DELETE;
+            keyEnter = keyEnter || key == GLFW_KEY_ENTER;
+            keyEscape = keyEscape || key == GLFW_KEY_ESCAPE;
+        }
 
         // A press of the left button that starts on the menu is a click for
         // the menu, and stays the menu's until the button comes up.
@@ -584,6 +771,7 @@ int main(int argc, char** argv) {
         glfwGetFramebufferSize(window, &width, &height);
         if (width == 0 || height == 0) {  // minimized
             glfwWaitEventsTimeout(0.1);
+            lastFrameStart = -1;  // nothing is drawn, so this is not a frame to time
             continue;
         }
 
@@ -591,7 +779,9 @@ int main(int argc, char** argv) {
         // with the newest sample, and stays where it is when none came.
         if (!options.fixedPose && receiver.drain(sample) > 0) {
             applySample(sample.values);
-            latencySum += unixNow() - sample.t;  // age of the sample when this frame picked it up
+            drawnAge = unixNow() - sample.t;  // age of the sample when this frame picked it up
+            drawnSeq = sample.seq;
+            latencySum += drawnAge;
             ++latencyCount;
             ++fresh;
         }
@@ -606,6 +796,15 @@ int main(int argc, char** argv) {
         // The 3D view is the part of the window left of the panel.
         const int viewWidth = menuShown ? width - static_cast<int>(std::lround(kPanelWidth * width / windowWidth)) : width;
         renderer.render(std::max(viewWidth, 1), height, scene, items);
+        // P: a picture of the 3D view by itself, taken before the panel and the words over the view are drawn.
+        if (wantPicture == 1) {
+            const std::string name = savePicture(std::max(viewWidth, 1), height);
+            toast = name.empty() ? "Could not save the picture" : "Saved screenshots/" + name;
+            toastUntil = frameStart + 3;
+            wantPicture = 0;
+        }
+        // Escape backs out of a question the menu is asking; anywhere else it quits.
+        if (keyEscape && !menuShown) glfwSetWindowShouldClose(window, GLFW_TRUE);
 
         if (menuShown) {
             // What the program with the motors on has said since the last frame.
@@ -630,7 +829,19 @@ int main(int argc, char** argv) {
                     haveRanges = true;
                     return;
                 }
-                if (!motorsOn()) return;  // record_sliders.py only has those two things to say
+                if (first == "SUPPLY") {  // the supply voltage now, and its lowest so far
+                    in >> liveVolts >> lowestVolts;
+                    return;
+                }
+                if (first == "AT") {  // how far into the recording it is, and how long the recording is
+                    double where = 0, total = 0;
+                    in >> where >> total;
+                    // Not if it was told to jump or pause a moment ago: this may have been said before it heard.
+                    if (frameStart - toldAt > 0.15) playAt = where, playHeardAt = frameStart;
+                    if (!askedToFinish) playTotal = total;
+                    return;
+                }
+                if (!motorsOn()) return;  // the scripts that move no motors have nothing else to say
                 // Keep a record in the terminal too: the menu only has room for the latest line.
                 std::printf("[arm] %s\n", line.c_str());
                 if (first == "Supply") {
@@ -648,12 +859,13 @@ int main(int argc, char** argv) {
                                          first == "They" ||                       // "They are answering again ..."
                                          (askedToFinish && first == "Stopping");  // stopping because it was asked to
                     if (first == "Back") backAtRest = true;
+                    if (first == "Going") playTotal = 0;  // the recording is over; this is the way back
                     if (!askedToFinish || first != "Motors") armStatus = line;
                     // The last thing it says that is not routine is what went wrong, if anything did.
                     if (!routine) armProblem = line;
                 }
             };
-            if (motorsOn() || source == Source::Compose || source == Source::Pose) {
+            if (motorsOn() || source == Source::Compose || source == Source::Pose || source == Source::Recording) {
                 for (const std::string& line : streamer.takeLines()) hear(line);
             }
             // A source that has stopped by itself: say how it ended.
@@ -700,7 +912,34 @@ int main(int argc, char** argv) {
                 }
                 std::sort(found.rbegin(), found.rend());  // newest first
                 recordings.clear();
-                for (const auto& recording : found) recordings.push_back(recording.second);
+                for (const auto& [written, name] : found) {
+                    recordings.push_back(name);
+                    // How long it lasts, read from the file the first time and whenever the file changes.
+                    auto known = lengths.find(name);
+                    if (known == lengths.end() || known->second.first != written) {
+                        lengths[name] = {written, recordingSeconds(recordingsDir + "/" + name + ".txt")};
+                    }
+                }
+            }
+            // The keys the menu answers to. Space: pause or carry on with what is
+            // playing on screen, or send the real arm back to rest, which is what its Stop button does.
+            if (keySpace && source == Source::Recording) {
+                togglePause();
+            } else if (keySpace && source == Source::ArmPlayback && !needsGoAhead) {
+                askToFinish();
+            }
+            const bool idleOnRecording = page == Page::Recording && source == Source::None && !renaming;
+            const bool playKey = keySpace && idleOnRecording;      // Space on a recording's page: Play
+            const bool deleteKey = keyDelete && idleOnRecording;   // Delete there: asks, as the button does
+            if (keyEscape) {
+                // Escape says no to a question; with none being asked it quits.
+                if (!motorsOn() && page == Page::ConfirmEdit) {
+                    page = Page::Main;
+                } else if (!motorsOn() && (page == Page::ConfirmArmPlayback || page == Page::ConfirmDelete)) {
+                    page = Page::Recording;
+                } else {
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
+                }
             }
 
             const double wheel = g_scrolled;  // wheel movement since the last frame; only the list uses it
@@ -794,7 +1033,7 @@ int main(int argc, char** argv) {
             } else if (source == Source::Live) {
                 status = shownRate > 0 ? std::string("Live: following the real arm, ") + rate + "." : "Live: connecting to the arm...";
             } else if (source == Source::Recording) {
-                status = "Playing " + playing + " on screen only.";
+                status = (playPaused ? "Paused " : "Playing ") + playing + " on screen only.";
             } else if (shownRate > 0) {
                 status = std::string("Receiving ") + rate + " from a streamer started outside this window.";
             } else {
@@ -807,6 +1046,23 @@ int main(int argc, char** argv) {
                 if (warn) ui.rect(left, at, 3, words + 16, theme::warning, 1.5);  // an amber edge on anything that needs a second look
                 ui.paragraph(left + 12, at + 8, inner - 24, status, 12, warn ? theme::warning : theme::text);
                 at += words + 16 + 10;
+            }
+            if (motorsOn()) {
+                // The real arm's supply voltage, twice a second from the script driving it. It sags when the
+                // motors work hard, and the servos cut out below 4.0 V: amber means it is getting close.
+                const double rowTop = at + (22 - 12 * 1.36) / 2;
+                ui.text(left + pad + 2, rowTop, "Supply", 12, theme::label);
+                if (liveVolts > 0) {
+                    char now[32], lowest[48];
+                    std::snprintf(now, sizeof now, "%.1f V", liveVolts);
+                    std::snprintf(lowest, sizeof lowest, "lowest %.1f V", lowestVolts);
+                    ui.text(left + pad + 68, rowTop, now, 12, liveVolts < kLowVolts ? theme::warning : white);
+                    ui.text(left + inner - pad - 2 - ui.textWidth(lowest, 12), rowTop, lowest, 12,
+                            lowestVolts < kLowVolts ? theme::warning : theme::faint);
+                } else {
+                    ui.text(left + pad + 68, rowTop, "-", 12, theme::faint);
+                }
+                at += 28;
             }
 
             // One slider per joint, for Edit servos and for recording with the
@@ -869,7 +1125,7 @@ int main(int argc, char** argv) {
                 }
                 if (wide("Cancel")) page = edit ? Page::Main : Page::Recording;
             } else if (page == Page::ConfirmDelete) {
-                if (wide("Delete")) {
+                if (wide("Delete") || keyEnter) {
                     if (source == Source::Recording && playing == chosen) {  // it is playing on screen: stop that first
                         streamer.stop();
                         source = Source::None;
@@ -962,27 +1218,78 @@ int main(int argc, char** argv) {
                     ui.text(left + pad + 68, at + (26 - 13 * 1.36) / 2, chosen, 13, white);
                     at += 32;
                 }
+                // How long it lasts.
+                ui.text(left + pad + 2, at + (22 - 12 * 1.36) / 2, "Length", 12, theme::label);
+                ui.text(left + pad + 68, at + (22 - 12 * 1.36) / 2, lengths.count(chosen) ? clockTime(lengths[chosen].second) : "-",
+                        12, theme::text);
+                at += 26;
                 // Not while something is playing: the box says how the next Play
                 // goes, and changing it mid-play would make it disagree with what is happening.
                 ui.toggle(left + pad, at, inner - 2 * pad, "Move the real arm", withRealArm, source == Source::None);
                 at += 30;
-                // One Play button. With the box ticked, the real arm plays the
-                // recording and the arm on screen follows it, which needs a yes
-                // first because it switches the motors on. Unticked, only the
-                // arm on screen moves.
-                const bool onScreen = source == Source::Recording && playing == chosen;
-                if (wide("Play", onScreen)) {
-                    if (withRealArm) {
-                        page = Page::ConfirmArmPlayback;
-                    } else {
-                        startSource(Source::Recording, chosen);
+                auto onScreen = [&]() { return source == Source::Recording && playing == chosen; };
+                if (onScreen()) {
+                    // Playing on screen: how far it has got, as a bar that can be
+                    // clicked or dragged to jump about in the recording, then Pause and Stop.
+                    double fraction = playTotal > 0 ? std::min(playAt / playTotal, 1.0) : 0;
+                    if (ui.progress(100, left + pad, at, inner - 2 * pad, fraction, playTotal > 0)) {
+                        playAt = fraction * playTotal;
+                        toldAt = frameStart;
+                        char line[48];
+                        std::snprintf(line, sizeof line, "seek %.2f\n", playAt);
+                        streamer.send(line);
                     }
-                }
-                if (source != Source::None) {
-                    if (wide("Stop")) {
+                    at += 16;
+                    const std::string total = clockTime(playTotal);
+                    ui.text(left + pad + 1, at, clockTime(playAt), 11, theme::label);
+                    ui.text(left + inner - pad - 1 - ui.textWidth(total, 11), at, total, 11, theme::label);
+                    at += 20;
+                    if (ui.button(left + pad, at, half, buttonHeight, playPaused ? "Resume" : "Pause", false)) togglePause();
+                    if (ui.button(left + pad + half + 4, at, half, buttonHeight, "Stop", false)) {
                         streamer.stop();
                         source = Source::None;
                     }
+                    at += buttonHeight + 4;
+                } else {
+                    // One Play button. With the box ticked, the real arm plays the
+                    // recording and the arm on screen follows it, which needs a yes
+                    // first because it switches the motors on. Unticked, only the
+                    // arm on screen moves.
+                    if (wide("Play") || playKey) {
+                        if (withRealArm) {
+                            page = Page::ConfirmArmPlayback;
+                        } else {
+                            startSource(Source::Recording, chosen);
+                        }
+                    }
+                    if (source != Source::None && !onScreen()) {  // something else is running
+                        if (wide("Stop")) {
+                            streamer.stop();
+                            source = Source::None;
+                        }
+                    }
+                }
+                // How playback on screen goes: its speed, and whether it starts again
+                // at the end. Both can be changed while it plays. The real arm always
+                // plays a recording once, at the speed it was made.
+                if (onScreen() || !withRealArm) {
+                    at += 4;
+                    ui.text(left + pad + 2, at + (22 - 12 * 1.36) / 2, "Speed", 12, theme::label);
+                    const double speeds[4] = {0.25, 0.5, 1, 2};
+                    const char* const names[4] = {"0.25x", "0.5x", "1x", "2x"};
+                    const double each = (inner - 2 * pad - 60 - 3 * 4) / 4;
+                    for (int i = 0; i < 4; ++i) {
+                        const bool picked = ui.button(left + pad + 60 + i * (each + 4), at, each, 22, names[i], playSpeed == speeds[i]);
+                        if (picked && playSpeed != speeds[i]) {
+                            playSpeed = speeds[i];
+                            if (onScreen()) streamer.send("speed " + std::to_string(playSpeed) + "\n");
+                        }
+                    }
+                    at += 28;
+                    if (ui.toggle(left + pad, at, inner - 2 * pad, "Loop", playLoop) && onScreen()) {
+                        streamer.send(playLoop ? "loop 1\n" : "loop 0\n");
+                    }
+                    at += 26;
                 }
                 // Not while it is playing: the file is in use under its old name.
                 if (source == Source::None && !renaming) {
@@ -991,7 +1298,7 @@ int main(int argc, char** argv) {
                         notice.clear();
                         ui.focus(2);  // the name box, ready to type in at once
                     }
-                    if (ui.button(left + pad + half + 4, at, half, buttonHeight, "Delete", false)) page = Page::ConfirmDelete;
+                    if (ui.button(left + pad + half + 4, at, half, buttonHeight, "Delete", false) || deleteKey) page = Page::ConfirmDelete;
                     at += buttonHeight + 4;
                 }
             } else {
@@ -1055,6 +1362,10 @@ int main(int argc, char** argv) {
                             page = Page::Recording;
                         }
                         ui.text(listLeft + rowWidth - 14, rowTop + (rowHeight - 12 * 1.36) / 2, ">", 12, current ? white : theme::faint);
+                        // How long it lasts, on the right.
+                        const std::string length = clockTime(lengths[name].second);
+                        ui.text(listLeft + rowWidth - 24 - ui.textWidth(length, 11.5), rowTop + (rowHeight - 11.5 * 1.36) / 2, length, 11.5,
+                                current ? white : theme::faint);
                     }
                     if (hidden) {
                         // A scroll bar: how much of the list is showing, and where.
@@ -1072,20 +1383,38 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            ui.paragraph(left + 2, windowHeight - 44, inner - 4, "W A S D or arrows move the camera. Drag in the view to look around. Esc quits.",
-                         11, theme::faint);
+            // The foot of the panel, on every page: the views, a picture of the view, and what the keys do.
+            {
+                const char* const kHints = "W A S D or arrows move the camera; drag in the view to look around. Space plays or"
+                                           " pauses. Shift-P saves the whole window. Esc quits.";
+                const double hintsHeight = ui.paragraphHeight(inner - 4, kHints, 11);
+                double foot = windowHeight - 10 - hintsHeight - 8 - 2 * (22 + 4) - 18;
+                ui.text(left + 2, foot, "View", 11, theme::faint);
+                foot += 18;
+                const char* const names[4] = {"Home (R)", "Front (1)", "Side (2)", "Top (3)"};
+                const double each = (inner - 3 * 4) / 4;
+                for (int view = 0; view < 4; ++view) {
+                    if (ui.button(left + view * (each + 4), foot, each, 22, names[view], false)) setView(view);
+                }
+                foot += 22 + 4;
+                if (ui.button(left, foot, inner, 22, "Save a picture of the view (P)", false)) wantPicture = 1;  // taken next frame
+                foot += 22 + 8;
+                ui.paragraph(left + 2, foot, inner - 4, kHints, 11, theme::faint);
+            }
 
             // ---- Over the 3D view, as Isaac Sim's viewport has ----
             // Top left: what kind of view this is, and what the arm on screen is following.
             std::string following = "Idle";
             if (source == Source::Live) following = "Live arm";
-            if (source == Source::Recording) following = "Playing " + playing;
+            if (source == Source::Recording) following = (playPaused ? "Paused " : "Playing ") + playing;
             if (source == Source::Record || source == Source::Compose) following = "Recording " + playing;
             if (source == Source::Edit) following = "Edit servos";
             if (source == Source::Pose) following = "Edit servos, on screen";
             if (source == Source::ArmPlayback) following = "Playing " + playing + " on the arm";
             double chipLeft = 10;
-            for (const std::string& words : {std::string("Perspective"), following}) {
+            std::vector<std::string> chips = {"Perspective", following};
+            if (frameStart < toastUntil) chips.push_back(toast);  // for a moment: the picture just saved
+            for (const std::string& words : chips) {
                 const double chipWidth = ui.textWidth(words, 12) + 20;
                 ui.rect(chipLeft, 10, chipWidth, 24, {0.122f, 0.129f, 0.137f, 0.86f}, 4);
                 ui.text(chipLeft + 10, 10 + (24 - 12 * 1.36) / 2, words, 12, theme::text);
@@ -1102,6 +1431,22 @@ int main(int argc, char** argv) {
                     const double textLeft = panelX - 14 - ui.textWidth(words[i], 12);
                     ui.text(textLeft + 1, 12 + i * 17 + 1, words[i], 12, {0, 0, 0, 0.55f});  // a shadow, to read over a bright sky
                     ui.text(textLeft, 12 + i * 17, words[i], 12, white);
+                }
+            }
+            // Bottom middle, while a recording plays: how far through it is.
+            if (playTotal > 0 && (source == Source::Recording || source == Source::ArmPlayback)) {
+                // The real arm says where it is twice a second; in between, the clock carries it on.
+                double shownAt = source == Source::ArmPlayback ? playAt + (frameStart - playHeardAt) : playAt;
+                shownAt = std::max(0.0, std::min(shownAt, playTotal));
+                const double stripWidth = std::min(440.0, panelX - 240), stripTop = windowHeight - 42;
+                if (stripWidth > 160) {
+                    const double stripLeft = (panelX - stripWidth) / 2;
+                    const std::string total = clockTime(playTotal);
+                    ui.rect(stripLeft, stripTop, stripWidth, 26, {0.122f, 0.129f, 0.137f, 0.86f}, 4);
+                    ui.text(stripLeft + 12, stripTop + (26 - 12 * 1.36) / 2, clockTime(shownAt), 12, theme::text);
+                    ui.text(stripLeft + stripWidth - 12 - ui.textWidth(total, 12), stripTop + (26 - 12 * 1.36) / 2, total, 12, theme::text);
+                    double fraction = shownAt / playTotal;
+                    ui.progress(101, stripLeft + 52, stripTop + 5, stripWidth - 104, fraction, false);
                 }
             }
             // Bottom left: which way the world's axes point from here. X red, Y green, Z blue.
@@ -1125,6 +1470,13 @@ int main(int argc, char** argv) {
                 }
             }
             ui.end();
+            // Shift-P: a picture of the whole window, panel and all.
+            if (wantPicture == 2) {
+                const std::string name = savePicture(width, height);
+                toast = name.empty() ? "Could not save the picture" : "Saved screenshots/" + name;
+                toastUntil = frameStart + 3;
+                wantPicture = 0;
+            }
             g_editing = ui.editing();
             // What Cmd-C or Cmd-X took from a name goes to the system clipboard.
             if (const std::string copied = ui.takeCopied(); !copied.empty()) glfwSetClipboardString(window, copied.c_str());
@@ -1136,6 +1488,7 @@ int main(int argc, char** argv) {
             saved = writePng(options.screenshot, width, height, renderer.readPixels(width, height));
             break;
         }
+        workMs = (glfwGetTime() - frameStart) * 1000;  // everything this program did for the frame, before waiting for the screen
         glfwSwapBuffers(window);
         // The swap normally waits for the screen's next refresh. macOS skips
         // that wait for a window that is covered or in the background, and the
@@ -1173,6 +1526,17 @@ int main(int argc, char** argv) {
     latencyTotal += latencySum;
     latencyTotalCount += latencyCount;
     std::printf("Drew %lld frames in %.1f s (%.1f fps).\n", frames, seconds, frames / seconds);
+    if (frameTimes.size() >= 2) {
+        std::vector<double> sorted = frameTimes;
+        std::sort(sorted.begin(), sorted.end());
+        const double median = sorted[sorted.size() / 2], high = sorted[static_cast<size_t>(0.95 * (sorted.size() - 1))];
+        std::printf("Frame time: median %.2f ms (%.0f fps), 95th percentile %.2f ms, longest %.2f ms.\n", median,
+                    1000 / median, high, sorted.back());
+    }
+    if (frameLog) {
+        std::fclose(frameLog);
+        std::printf("Wrote %zu frames to %s\n", frameTimes.size(), options.frameLog.c_str());
+    }
     if (!options.fixedPose) {
         std::printf("Received %lld samples (%.1f per second), %lld lost, %lld unreadable.\n", receiver.received,
                     receiver.received / seconds, receiver.lost, receiver.malformed);

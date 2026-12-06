@@ -15,14 +15,29 @@ radians (0 = middle of the joint's calibrated travel) and gripper is 0-1
 (0 = closed). A recording holds the same lines plus a ninth field, the motor
 read time in milliseconds, under a few '#' comment lines.
 
+`replay --controls` is how the simulator's menu runs a replay: it then takes
+commands on standard input, one to a line, and says where it has got to on
+standard output about ten times a second.
+
+    pause, resume     stop sending where it is; carry on from there
+    speed N           play N times as fast from here on
+    loop 1, loop 0    start again after the last sample, or do not
+    seek SECONDS      jump to that many seconds into the recording
+
+    AT 7.25 24.80 playing     7.25 s into a 24.80 s recording; the last word is
+                              playing, paused or returning (on the way back to rest)
+
 `live` is read-only: it never enables torque or writes to a servo.
 """
 
 import argparse
+import bisect
 import glob
 import json
 import math
+import os
 import pathlib
+import select
 import socket
 import statistics
 import sys
@@ -234,7 +249,28 @@ def way_back(poses: list[list[float]], hz: float) -> list[list[float]]:
     return track + [list(home)] if steps else []
 
 
-def replay(args: argparse.Namespace) -> int:
+class Commands:
+    """Lines arriving on standard input, taken without ever waiting for one."""
+
+    def __init__(self, stream=None) -> None:
+        self.stream = stream or sys.stdin  # kept, so the pipe is not closed behind our back
+        self.fd = self.stream.fileno()
+        self.unfinished = b""
+        self.closed = False  # the other end has gone: whoever started this quit
+
+    def poll(self) -> list[list[str]]:
+        """Every complete line that has arrived since the last call, split into words."""
+        while not self.closed and select.select([self.fd], [], [], 0)[0]:
+            data = os.read(self.fd, 4096)
+            if not data:
+                self.closed = True
+                break
+            self.unfinished += data
+        *lines, self.unfinished = self.unfinished.split(b"\n")
+        return [words for words in (line.decode(errors="replace").split() for line in lines) if words]
+
+
+def replay(args: argparse.Namespace, commands: Commands | None = None) -> int:
     samples = load_session(pathlib.Path(args.session))
     first_t = samples[0][0]
     offsets = [t - first_t for t, _ in samples]
@@ -242,38 +278,84 @@ def replay(args: argparse.Namespace) -> int:
     # Gap between one sample and the next, and between passes when looping.
     step = statistics.median(b - a for a, b in zip(offsets, offsets[1:])) if len(offsets) > 1 else 1 / 120
     home = [] if args.no_return else way_back([values for _, values in samples], 1 / step)
+    # One list to walk along: the recording, then the way back to rest.
+    recorded = len(samples)
+    times = offsets + [duration + number * step for number in range(1, len(home) + 1)]
+    poses = [values for _, values in samples] + home
+    speed, loop, paused = args.speed, args.loop, False
+    if commands is None and args.controls:
+        commands = Commands()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     target = (HOST, args.udp_port)
     print(
         f"Replaying {len(samples)} samples ({duration:.1f} s) to {HOST}:{args.udp_port} at {args.speed:g}x"
         f"{f', then {len(home) * step:.1f} s back to rest' if home else ''}{', looping' if args.loop else ''}."
-        " Ctrl-C to stop."
+        " Ctrl-C to stop.",
+        flush=True,
     )
     seq = 0
 
-    def send(values: list[float], at: float) -> None:
+    def send(values: list[float]) -> None:
         nonlocal seq
-        delay = at - time.perf_counter()
-        if delay > 0:
-            time.sleep(delay)
         # Restamped with the time of sending, so the receiver measures
         # latency the same way for live and replayed samples.
         sock.sendto(format_sample(seq, time.time(), values).encode(), target)
         seq += 1
 
+    def report(index: int) -> None:
+        state = "paused" if paused else "playing" if index < recorded else "returning"
+        print(f"AT {min(times[index], duration):.2f} {duration:.2f} {state}", flush=True)
+
+    index = 0  # the next pose to send
+    due = time.perf_counter()  # when to send it
+    reported = 0.0
     try:
-        pass_start = time.perf_counter()
         while True:
-            for offset, (_, values) in zip(offsets, samples):
-                send(values, pass_start + offset / args.speed)
-            # The way back is not part of the recording, so --speed leaves it alone.
-            pass_end = pass_start + duration / args.speed
-            for number, values in enumerate(home, 1):
-                send(values, pass_end + number * step)
-            if not args.loop:
-                break
-            pass_start = pass_end + len(home) * step + step / args.speed
+            # Wait until the pose is due. With controls, in short naps, so a command is acted on at once.
+            while True:
+                now = time.perf_counter()
+                if commands:
+                    changed = False
+                    for words in commands.poll():
+                        changed = True
+                        try:
+                            if words[0] == "pause":
+                                paused = True
+                            elif words[0] == "resume":
+                                paused, due = False, now
+                            elif words[0] == "speed" and float(words[1]) > 0:
+                                speed = float(words[1])
+                            elif words[0] == "loop":
+                                loop = words[1] == "1"
+                            elif words[0] == "seek":
+                                index = min(bisect.bisect_left(offsets, float(words[1])), recorded - 1)
+                                due = now
+                                if paused:
+                                    send(poses[index])  # show where it now is, though nothing is moving
+                        except (IndexError, ValueError):
+                            pass  # not a command: ignore the line
+                    if commands.closed:
+                        raise KeyboardInterrupt  # whoever was controlling this has gone
+                    if changed or now - reported >= 0.1:
+                        report(index)
+                        reported = now
+                if not paused and now >= due:
+                    break
+                if paused:
+                    time.sleep(0.02)
+                else:
+                    time.sleep(min(due - now, 0.02) if commands else due - now)
+            send(poses[index])
+            index += 1
+            if index == len(poses):
+                if not loop:
+                    break
+                index = 0
+                due += step / speed
+            else:
+                # The way back is not part of the recording, so the speed leaves it alone.
+                due += (times[index] - times[index - 1]) / (speed if index < recorded else 1)
     except KeyboardInterrupt:
         print()
     print(f"Sent {seq} samples.")
@@ -352,6 +434,11 @@ def main() -> int:
     replay_parser.add_argument("--speed", type=float, default=1, help="playback speed (default: 1)")
     replay_parser.add_argument(
         "--no-return", action="store_true", help="stop at the recording's last pose instead of going back to rest"
+    )
+    replay_parser.add_argument(
+        "--controls",
+        action="store_true",
+        help="take pause, resume, speed, loop and seek commands on standard input (the simulator's menu uses this)",
     )
     replay_parser.set_defaults(run=replay)
 

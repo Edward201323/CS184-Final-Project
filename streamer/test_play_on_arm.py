@@ -334,6 +334,20 @@ def main():
     assert max(folding) <= P.step_for(P.FOLD_SPEED) + 1, "folded to rest too fast"
     assert P.farthest(bus.released_at, rest) <= P.SETTLE_TICKS + 2, "must end at rest, not where it was lying"
 
+    # Started by the simulator's menu, it also says twice a second what the supply voltage is and how far it has got.
+    P.LIVE = True
+    bus, code, clock = run("N. Whole recording again, reporting to the menu", REST, rec)
+    P.LIVE = False
+    said = [line.split() for line in bus.output.splitlines()]
+    volts = [words for words in said if words[:1] == ["SUPPLY"]]
+    places = [(float(words[1]), float(words[2])) for words in said if words[:1] == ["AT"]]
+    length = rec[-1][0] - rec[0][0]
+    print(f"    {len(volts)} voltage lines; place in the recording went {places[0][0]:.2f} to {places[-1][0]:.2f} of {length:.2f} s")
+    assert code == 0 and bus.sent == whole_run, "reporting changed what the arm was sent"
+    assert len(volts) >= clock.t and all(len(words) == 3 and float(words[1]) > 0 for words in volts)
+    assert places == sorted(places) and places[0][0] < 0.6 and all(total == round(length, 2) for _, total in places)
+    assert length - places[-1][0] < 1, "the last place reported should be near the end of the recording"
+
     print("\nAll simulated-arm checks passed.")
 
 

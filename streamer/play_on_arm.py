@@ -67,6 +67,9 @@ RETURN_TRIES = 3  # times to try again when a joint gets stuck folding the arm a
 RELAX_SECONDS = 1.5  # rest for the motors between those tries, holding the arm where it is
 SETTLE_TICKS = 6  # how close to rest, in encoder ticks (half a degree), the arm must be before it is let go ...
 SETTLE_SECONDS = 3.0  # ... or how long to wait for that at most
+# Set by whichever script the simulator's menu started: twice a second, print the
+# supply voltage and how far into the recording the arm is, for the menu to show.
+LIVE = False
 
 
 class Blocked(Exception):
@@ -291,6 +294,7 @@ class PatientDriver(Driver):
         super().__init__(bus, calibration, udp_port)
         self.log, self.patient, self.sends, self.waits = log, patient, 0, 0
         self.measured = self.goal = self.volts = None
+        self.playing = None  # while a recording plays: (seconds into it, its length)
 
     def read(self) -> list[int]:
         self.measured = super().read()
@@ -312,6 +316,10 @@ class PatientDriver(Driver):
         self.sends += 1
         if self.log and self.sends % CONTROL_HZ == 0:
             note(self.log, self.describe())
+        if LIVE and self.sends % (CONTROL_HZ // 2) == 0 and self.volts is not None:
+            print(f"SUPPLY {self.volts:.1f} {self.lowest_volts:.1f}", flush=True)
+            if self.playing:
+                print(f"AT {self.playing[0]:.2f} {self.playing[1]:.2f}", flush=True)
 
     def send(self, pose: list[int]) -> None:
         self.goal = pose
@@ -570,11 +578,14 @@ def play(
             bus.enable_torque(num_retry=RETRIES)
 
         sent = 0  # index of the last pose the arm was sent
+        # How many poses come before the recording itself: the move to where it starts.
+        lead = len(track) - 1 - math.ceil(offsets[-1] / speed * CONTROL_HZ)
         try:
             for index in range(1, len(track)):
                 if stop.presses:
                     print("\nStopping early.")
                     break
+                driver.playing = (min(max(index - lead, 0) / CONTROL_HZ * speed, offsets[-1]), offsets[-1])
                 driver.send(track[index])
                 sent = index
         except Blocked as error:
@@ -584,6 +595,7 @@ def play(
             driver.wait_for_contact()
             print("They are answering again and still holding the arm.")
         finished = sent == len(track) - 1
+        driver.playing = None
 
         print("Going back to rest...")
         for tries_left in (2, 1, 0):
@@ -643,7 +655,9 @@ def main() -> int:
     if not 0 < args.speed <= 1:
         parser.error("--speed must be above 0 and at most 1")
     if not sys.stdout.isatty():  # started by the simulator's menu, which reads what this prints
+        global LIVE
         sys.stdout, sys.stderr = Quiet(sys.stdout), Quiet(sys.stderr)
+        LIVE = True
 
     if args.session is None:
         recordings = sorted(RECORDINGS.glob("*.txt"), key=lambda path: path.stat().st_mtime)
