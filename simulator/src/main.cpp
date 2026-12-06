@@ -65,6 +65,7 @@ struct Options {
     double camera[7] = {};     // eye x y z, looked-at point x y z, vertical field of view in degrees
     bool dumpFk = false;
     int checkIk = 0;           // --check-ik N: try the inverse kinematics on N random poses and quit
+    std::string checkTable;    // --check-table FILE: say whether a recording ever puts the arm into the table, and quit
 };
 
 const char* const kUsage =
@@ -100,6 +101,8 @@ const char* const kUsage =
     "  --screenshots DIR        where the P key saves its pictures (default: screenshots/ in the project folder)\n"
     "  --streamer DIR           folder holding stream_angles.py, drive_arm.py and recordings/\n"
     "  --dump-fk                print every link's transform for the pose and quit (no window)\n"
+    "  --check-table FILE       say whether a recording ever puts the model of the arm into the table, and how\n"
+    "                           far, and quit (no window). FILE is a recording's file, or its name\n"
     "  --check-ik N             try the inverse kinematics on N random poses, say how close it gets, and quit\n"
     "                           (no window)\n"
     "  --urdf FILE              robot description to load\n"
@@ -126,6 +129,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.after = std::atof(argv[++i]);
         } else if (flag == "--dump-fk") {
             options.dumpFk = true;
+        } else if (flag == "--check-table" && left >= 1) {
+            options.checkTable = argv[++i];
         } else if (flag == "--check-ik" && left >= 1) {
             options.checkIk = std::atoi(argv[++i]);
         } else if (flag == "--urdf" && left >= 1) {
@@ -436,8 +441,94 @@ int main(int argc, char** argv) {
             floorZ = std::min(floorZ, transformPoint(visual.origin, point).z);
         }
     }
+    // The platform the arm stands on: its top is at the base's lowest point,
+    // and it is the table as far as the arm on screen is concerned.
+    const double kPlatformWidth = 0.52, kPlatformDepth = 0.40, kPlatformHeight = 0.03;  // along X, along Y, thick
+    const double kPlatformX = 0.09;  // where its middle is; the arm sits towards its back edge
+    // How high the solid surface under a point is: the platform's top, or beside it the ground.
+    auto floorAt = [&](double x, double y) {
+        const bool onPlatform = std::fabs(x - kPlatformX) <= kPlatformWidth / 2 && std::fabs(y) <= kPlatformDepth / 2;
+        return onPlatform ? floorZ : floorZ - kPlatformHeight;
+    };
+    // The points of the arm that could touch it: for every link but the base,
+    // the corners of its meshes' outlines, in the link's own frame.
+    struct BodyPoints {
+        int link;
+        std::vector<Vec3> points;
+    };
+    std::vector<BodyPoints> body;
+    {
+        std::map<std::string, std::vector<Vec3>> outlines;  // worked out once per mesh file
+        for (size_t i = 0; i < robot.links.size(); ++i) {
+            if (static_cast<int>(i) == robot.root) continue;
+            BodyPoints part{static_cast<int>(i), {}};
+            for (const Visual& visual : robot.links[i].visuals) {
+                if (!outlines.count(visual.meshPath)) outlines[visual.meshPath] = outermostPoints(meshFiles[visual.meshPath], 160);
+                for (const Vec3& point : outlines[visual.meshPath]) part.points.push_back(transformPoint(visual.origin, point));
+            }
+            if (!part.points.empty()) body.push_back(part);
+        }
+    }
+    // How far into the table a set of joint values puts the arm, in metres:
+    // the depth of its deepest point. Zero or less means it is clear. The arm
+    // is kept a millimetre off the surface, so that it never looks sunk in.
+    const double kClearance = 0.001;
+    auto depthOf = [&](const std::vector<double>& values) {
+        const std::vector<Mat4> placed = forwardKinematics(robot, values);
+        double deepest = -1e300;
+        for (const BodyPoints& part : body) {
+            for (const Vec3& point : part.points) {
+                const Vec3 p = transformPoint(placed[part.link], point);
+                deepest = std::max(deepest, floorAt(p.x, p.y) + kClearance - p.z);
+            }
+        }
+        return deepest;
+    };
+
     std::printf("Loaded %s: %zu links, %zu joints, %zu parts from %zu mesh files, %zu triangles.\n",
                 robot.name.c_str(), robot.links.size(), robot.joints.size(), parts, meshFiles.size(), triangles);
+
+    if (!options.checkTable.empty()) {
+        // Every pose of a recording, put through the model: is any part of the arm ever below the table?
+        std::string path = options.checkTable;
+        if (!std::filesystem::exists(path)) path = options.streamerDir + "/recordings/" + options.checkTable + ".txt";
+        std::ifstream file(path);
+        if (!file) {
+            std::fprintf(stderr, "No recording at %s\n", path.c_str());
+            return 1;
+        }
+        std::string line;
+        long long samples = 0, inTable = 0;
+        double deepest = -1e300, deepestAt = 0, first = 0;
+        while (std::getline(file, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            long long seq = 0;
+            double t = 0, pose[6];
+            if (std::sscanf(line.c_str(), "%lld %lf %lf %lf %lf %lf %lf %lf", &seq, &t, &pose[0], &pose[1], &pose[2], &pose[3],
+                            &pose[4], &pose[5]) != 8) {
+                continue;
+            }
+            if (!samples) first = t;
+            std::vector<double> values(robot.joints.size(), 0.0);
+            for (int k = 0; k < 6; ++k) values[maps[k].joint] = maps[k].offset + maps[k].scale * pose[k];
+            const double depth = depthOf(values) - kClearance;  // against the surface itself
+            if (depth > deepest) deepest = depth, deepestAt = t - first;
+            if (depth > 0) ++inTable;
+            ++samples;
+        }
+        if (!samples) {
+            std::fprintf(stderr, "%s has no samples.\n", path.c_str());
+            return 1;
+        }
+        if (deepest > 0) {
+            std::printf("%s: the arm is in the table in %lld of %lld samples, deepest %.1f mm at %.1f s.\n", path.c_str(), inTable,
+                        samples, deepest * 1000, deepestAt);
+        } else {
+            std::printf("%s: the arm stays clear of the table in all %lld samples; nearest %.1f mm at %.1f s.\n", path.c_str(),
+                        samples, -deepest * 1000, deepestAt);
+        }
+        return deepest > 0 ? 1 : 0;
+    }
 
     UdpReceiver receiver;
     if (!options.fixedPose) {
@@ -503,10 +594,9 @@ int main(int argc, char** argv) {
     }
 
     // What the arm stands on: a platform under its base, on a ground plane with a grid.
-    const double kPlatformHeight = 0.03;
     DrawItem platform, ground;
-    platform.mesh = renderer.addMesh(makeSlab(0.52, 0.40, kPlatformHeight, 0.03, 0.003));
-    platform.model = translation({0.09, 0, floorZ});
+    platform.mesh = renderer.addMesh(makeSlab(kPlatformWidth, kPlatformDepth, kPlatformHeight, 0.03, 0.003));
+    platform.model = translation({kPlatformX, 0, floorZ});
     platform.material.color = {0.66, 0.67, 0.68};
     platform.material.roughness = 0.62;
     ground.mesh = renderer.addMesh(makeGround(150));
@@ -680,7 +770,7 @@ int main(int argc, char** argv) {
     double countdownUntil = 0;     // when the countdown reaches zero; 0 while none is running
     std::string pendingCompose;    // the slider recording that begins when it does
     bool recLive = false;          // samples are being saved now
-    bool recFinishing = false;     // told to stop: the script is finishing off and saving
+    bool finishing = false;     // told to stop: the script is finishing off and saving
     long long samplesAtGo = 0;     // how many samples had arrived when the real arm's recording was told to begin
     size_t firstShown = 0;       // how far the list of recordings is scrolled, in rows
     double scrollLeftOver = options.scroll;  // wheel movement not yet turned into whole rows
@@ -716,6 +806,30 @@ int main(int argc, char** argv) {
         streamer.send(line);
     };
 
+    // The pretend arm (Edit servos on screen, Move the gripper, recording with
+    // the sliders) is moved here, not by its script: each frame it takes one
+    // gentle step towards the pose the sliders ask for, and a step that would
+    // put any part of it into the table is not taken. The script is sent the
+    // pose it has got to and shows and saves exactly that.
+    double ledPose[6] = {}, ledSpeed[6] = {};  // where the pretend arm is and how fast each joint is going, in a sample's units
+    double restPose[6] = {};                   // where it started, which is where it goes back to at the end
+    bool ledReady = false;                     // the script has said where the arm starts
+    bool quitSent = false;                     // the script has been told to finish
+    double ledAt = 0, finishAskedAt = 0;
+    double stuckSince = -1;                    // when the table began to stop it altogether; -1 while it is moving or has nowhere to go
+    const double kLedSpeed = 40, kLedAccel = 60, kGripperDegrees = 122;  // as SLIDER_SPEED and SLIDER_ACCEL in record_sliders.py
+    auto asModel = [&](const double pose[6]) {
+        std::vector<double> values(robot.joints.size(), 0.0);
+        for (int k = 0; k < 6; ++k) values[maps[k].joint] = maps[k].offset + maps[k].scale * pose[k];
+        return values;
+    };
+    // Sends the pretend arm back to rest, gently and clear of the table, and then tells its script to finish.
+    auto beginFinish = [&]() {
+        finishing = true;
+        finishAskedAt = glfwGetTime();
+        std::copy(restPose, restPose + 6, sliderGoal);
+    };
+
     // Inverse kinematics, for the pretend arm the sliders move: a ball marks
     // where the gripper is wanted. Dragging it in the 3D view works out the
     // joint angles that put the gripper there, and those become the sliders'
@@ -729,11 +843,7 @@ int main(int argc, char** argv) {
     bool ikShown = false;        // it is on screen this frame
     double ikMiss = 0;           // metres between the ball and the nearest the gripper can get to it
     // The pose the sliders ask for, as the model's joint values.
-    auto goalAsModel = [&]() {
-        std::vector<double> values(robot.joints.size(), 0.0);
-        for (int k = 0; k < 6; ++k) values[maps[k].joint] = maps[k].offset + maps[k].scale * sliderGoal[k];
-        return values;
-    };
+    auto goalAsModel = [&]() { return asModel(sliderGoal); };
     // The joints the solver may turn, each kept inside what its slider allows.
     auto ikChain = [&]() {
         std::vector<IkJoint> chain;
@@ -743,16 +853,12 @@ int main(int argc, char** argv) {
         }
         return chain;
     };
-    // Takes the solver's answer as the sliders' pose and sends it on, if it is a new one.
+    // Takes the solver's answer as the pose the sliders ask for. The pretend arm then heads there.
     auto adoptGoal = [&](const std::vector<double>& values) {
-        bool changed = false;
         for (int k = 0; k < kIkJoints; ++k) {
-            double wanted = (values[maps[k].joint] - maps[k].offset) / maps[k].scale;
-            wanted = std::min(std::max(wanted, sliderLow[k]), sliderHigh[k]);
-            changed = changed || std::fabs(wanted - sliderGoal[k]) > 1e-6;
-            sliderGoal[k] = wanted;
+            const double wanted = (values[maps[k].joint] - maps[k].offset) / maps[k].scale;
+            sliderGoal[k] = std::min(std::max(wanted, sliderLow[k]), sliderHigh[k]);
         }
-        if (changed) sendGoal();
     };
 
     auto start = [&](Source kind, const std::string& name, const std::vector<std::string>& command) {
@@ -765,7 +871,9 @@ int main(int argc, char** argv) {
         armVoltage.clear();
         playPaused = false;
         playAt = playTotal = liveVolts = lowestVolts = 0;
-        recLive = recFinishing = false;
+        recLive = finishing = false;
+        ledReady = quitSent = false;
+        stuckSince = -1;
         std::string problem;
         const bool withMotors = kind == Source::Edit || kind == Source::ArmPlayback;
         if (streamer.start(command, problem, withMotors)) {
@@ -793,9 +901,10 @@ int main(int argc, char** argv) {
             // countdown, and saves nothing until it is sent "go" when the countdown ends.
             start(kind, name, {scripts + "/record.py", name, "--udp-port", port, "--armed"});
         } else if (kind == Source::Compose) {
-            start(kind, name, {scripts + "/record_sliders.py", name, "--udp-port", port});
+            // --exact: the pretend arm is moved here, a step at a time; the script takes each pose as it is.
+            start(kind, name, {scripts + "/record_sliders.py", name, "--udp-port", port, "--exact"});
         } else if (kind == Source::Pose) {
-            start(kind, name, {scripts + "/record_sliders.py", "--no-save", "--udp-port", port});
+            start(kind, name, {scripts + "/record_sliders.py", "--no-save", "--udp-port", port, "--exact"});
         } else if (kind == Source::Edit) {
             start(kind, name, {scripts + "/drive_arm.py", "--udp-port", port});
         } else if (kind == Source::ArmPlayback) {
@@ -973,7 +1082,7 @@ int main(int argc, char** argv) {
         // The ball that marks where the gripper is wanted: a press that starts
         // on it picks it up, and it is held until the button comes up.
         const double viewPoints = menuShown ? windowWidth - kPanelWidth : windowWidth;  // the 3D view's width
-        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && !recFinishing &&
+        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && !finishing &&
                           (source == Source::Pose || source == Source::Compose);
         const bool ikLetGo = ikGrabbed && (!held || !ikOn);
         if (ikLetGo) ikGrabbed = false;
@@ -1053,16 +1162,16 @@ int main(int argc, char** argv) {
                 ikTarget = scene.eye + ray * (dot(held3d - scene.eye, facing) / dot(ray, facing)) + ikGrabOffset;
                 ikTarget = ikTarget + facing * (g_scrolled * 0.01);
                 g_scrolled = 0;
-                ikTarget.z = std::max(ikTarget.z, floorZ + 0.005);  // not through the platform
+                ikTarget.z = std::max(ikTarget.z, floorAt(ikTarget.x, ikTarget.y) + 0.005);  // not through the platform or the ground
                 // From the pose the sliders already ask for, a few steps towards the ball. The
                 // ball has moved only a little since the last frame, so a few are enough.
-                ikMiss = solveIk(robot, goal, chain, tipLink, ikTarget, 20);
+                ikMiss = solveIk(robot, goal, chain, tipLink, ikTarget, 20, depthOf);
                 adoptGoal(goal);
             } else {
                 if (ikLetGo && ikMiss > 0.003) {
                     // Let go with the gripper short of the ball: the arm may be able to get
                     // there in a different shape from the one it was dragged into. Try for one.
-                    if (solveIkAnywhere(robot, goal, chain, tipLink, ikTarget) < 0.003) adoptGoal(goal);
+                    if (solveIkAnywhere(robot, goal, chain, tipLink, ikTarget, 16, depthOf) < 0.003 && depthOf(goal) <= 0) adoptGoal(goal);
                     goal = goalAsModel();
                 }
                 // Left alone, the ball sits where the sliders' pose puts the gripper.
@@ -1070,6 +1179,92 @@ int main(int argc, char** argv) {
                 ikMiss = 0;
             }
             ikShown = true;
+        }
+
+        // One step of the pretend arm towards the pose the sliders ask for.
+        const double sinceLed = std::min(std::max(frameStart - ledAt, 0.0), 1.0 / 30);
+        ledAt = frameStart;
+        if (menuShown && ledReady && !quitSent && (source == Source::Pose || source == Source::Compose)) {
+            // Each joint heads for its target at up to kLedSpeed, changes speed by at
+            // most kLedAccel, and slows in time to stop on the target (record_sliders.py's follow()).
+            double next[6], nextSpeed[6];
+            bool moves = false;
+            for (int k = 0; k < 6; ++k) {
+                const double degree = k < 5 ? kDegrees : 1 / kGripperDegrees;  // one degree in this joint's units
+                const double fastest = kLedSpeed * degree, change = kLedAccel * degree * sinceLed;
+                const double left = sliderGoal[k] - ledPose[k];
+                const double stopping = std::sqrt(2 * kLedAccel * degree * std::fabs(left));
+                const double aim = std::copysign(std::min(fastest, stopping), left);
+                double speed = ledSpeed[k] + std::min(std::max(aim - ledSpeed[k], -change), change);
+                if (std::fabs(left) <= std::fabs(speed) * sinceLed && std::fabs(speed) <= 2 * change) {
+                    next[k] = sliderGoal[k], speed = 0;  // close enough and slow enough: arrive
+                } else {
+                    next[k] = ledPose[k] + speed * sinceLed;
+                }
+                nextSpeed[k] = speed;
+                moves = moves || next[k] != ledPose[k];
+            }
+            bool blocked = false;
+            if (moves) {
+                // Not into the table. A step is fine if it leaves the arm clear of it, or
+                // no deeper in than it was, so an arm that starts in it can always come out.
+                const double depthNow = depthOf(asModel(ledPose));
+                auto fine = [&](const double pose[6]) {
+                    const double depthThen = depthOf(asModel(pose));
+                    return depthThen <= 0 || depthThen <= depthNow;
+                };
+                if (!fine(next)) {
+                    // Keep the joints' moves that are fine by themselves, one after another, so
+                    // the arm slides along the table. A joint that is stopped waits where it
+                    // is: the others moving on usually makes room for it.
+                    double kept[6];
+                    std::copy(ledPose, ledPose + 6, kept);
+                    for (int k = 0; k < 6; ++k) {
+                        if (next[k] == ledPose[k]) continue;
+                        kept[k] = next[k];
+                        if (!fine(kept)) kept[k] = ledPose[k], nextSpeed[k] = 0, blocked = true;
+                    }
+                    std::copy(kept, kept + 6, next);
+                }
+                const bool moved = !std::equal(next, next + 6, ledPose);
+                if (moved) {
+                    std::copy(next, next + 6, ledPose);
+                    char line[160];
+                    std::snprintf(line, sizeof line, "%.5f %.5f %.5f %.5f %.5f %.5f\n", next[0], next[1], next[2], next[3], next[4], next[5]);
+                    streamer.send(line);
+                }
+                std::copy(nextSpeed, nextSpeed + 6, ledSpeed);
+                // Stopped altogether, with nothing able to move: note since when.
+                if (moved || !blocked) {
+                    stuckSince = -1;
+                } else if (stuckSince < 0) {
+                    stuckSince = frameStart;
+                }
+            } else {
+                stuckSince = -1;
+            }
+            if (blocked && !finishing) {
+                toast = "The table is in the way";
+                toastUntil = frameStart + 1.2;
+            }
+            // Stopped by the table for a while with no joint able to move: give
+            // up on that pose. The sliders go back to where the arm is.
+            const bool stuck = stuckSince >= 0 && frameStart - stuckSince > 0.4;
+            if (stuck && !finishing && !ikGrabbed) {
+                std::copy(ledPose, ledPose + 6, sliderGoal);
+                stuckSince = -1;
+            }
+            // Told to finish: once the arm is back at rest the script is told, and it
+            // saves or simply ends. If the table will not let the arm get there this
+            // way, the script is told all the same and takes it back itself.
+            const bool atRest = std::equal(ledPose, ledPose + 6, restPose) && !moves;
+            if (finishing && (atRest || stuck || frameStart - finishAskedAt > 30)) {
+                streamer.send("q\n");
+                quitSent = true;
+            }
+        } else if (finishing && !quitSent && (source == Source::Pose || source == Source::Compose)) {
+            streamer.send("q\n");  // it never said where the arm was, so there is nothing to take back to rest
+            quitSent = true;
         }
 
         const std::vector<Mat4> world = forwardKinematics(robot, jointValues);
@@ -1119,6 +1314,11 @@ int main(int argc, char** argv) {
                 if (first == "POSE") {
                     for (int k = 0; k < 6; ++k) in >> sliderGoal[k];
                     haveRanges = true;
+                    // The pretend arm starts there, at rest and still.
+                    std::copy(sliderGoal, sliderGoal + 6, ledPose);
+                    std::copy(sliderGoal, sliderGoal + 6, restPose);
+                    std::fill(ledSpeed, ledSpeed + 6, 0.0);
+                    ledReady = true;
                     return;
                 }
                 if (first == "SUPPLY") {  // the supply voltage now, and its lowest so far
@@ -1198,7 +1398,7 @@ int main(int argc, char** argv) {
                         toastUntil = frameStart + 4;
                     }
                     countdownUntil = 0;
-                    recLive = recFinishing = false;
+                    recLive = finishing = false;
                     scannedAt = -10;  // look for it now
                 } else {
                     notice = noticeIsError ? "Live stopped: " + streamer.lastLine() : "Live stopped.";
@@ -1353,11 +1553,13 @@ int main(int argc, char** argv) {
             } else if (source == Source::Record) {
                 status = "Recording " + playing + ", " + clockTime(frameStart - recordStartedAt) +
                          ". Move the arm by hand. Start and finish folded at rest if you will play it on the real arm.";
-            } else if (source == Source::Compose && recFinishing) {
+            } else if (source == Source::Compose && finishing) {
                 status = "Finishing " + playing + ": the arm on screen goes back to rest, then it is saved.";
             } else if (source == Source::Compose) {
                 status = "Recording " + playing + (recLive ? ", " + clockTime(frameStart - recordStartedAt) : "") +
                          ". The sliders move the arm on screen; the real arm is not touched.";
+            } else if (source == Source::Pose && finishing) {
+                status = "Going back to rest...";
             } else if (source == Source::Pose) {
                 status = poseByIk ? "Move the gripper, on screen only. Drag the orange ball; the real arm is not touched."
                                   : "Edit servos, on screen only. The sliders move the arm on screen; the real arm is not touched.";
@@ -1419,7 +1621,8 @@ int main(int argc, char** argv) {
                     }
                     at += 26;
                 }
-                if (moved) sendGoal();
+                // The real arm's script is sent the pose at once; the pretend arm is stepped towards it each frame.
+                if (moved && source == Source::Edit) sendGoal();
                 at += 6;
             };
             // Under the sliders, for the pretend arm: where the ball that the gripper follows is.
@@ -1493,21 +1696,19 @@ int main(int argc, char** argv) {
             } else if (source == Source::Record) {
                 // Space stops it too: the hands are on the arm, not the mouse.
                 if (wide("Stop and save (Space)") || keySpace) streamer.stop();
-            } else if (source == Source::Compose && recFinishing) {
+            } else if (source == Source::Compose && finishing) {
                 // Nothing to press while the pretend arm goes back to rest and the file is saved.
             } else if (source == Source::Compose) {
                 if (haveRanges) drawSliders();
                 drawTarget();
                 // Told to finish, the script adds the way back to rest and saves by itself.
-                if (wide("Stop and save (Space)") || keySpace) {
-                    streamer.send("q\n");
-                    recFinishing = true;
-                }
+                if (wide("Stop and save (Space)") || keySpace) beginFinish();
+            } else if (source == Source::Pose && finishing) {
+                // Nothing to press while the pretend arm goes back to rest.
             } else if (source == Source::Pose) {
                 if (haveRanges) drawSliders();
                 drawTarget();
-                // Told to finish, the script takes the pretend arm back to rest and stops by itself.
-                if (wide("Done: back to rest")) streamer.send("q\n");
+                if (wide("Done: back to rest")) beginFinish();
             } else if (page == Page::NewRecording) {
                 // How to make it: by moving the real arm by hand, or with the sliders on screen.
                 if (ui.button(left, at, 64, 22, "< Back", false)) page = Page::Main;
@@ -1824,14 +2025,14 @@ int main(int argc, char** argv) {
                 // Top middle: red with a blinking dot while samples are being saved, grey before and amber after.
                 std::string words = "REC  " + clockTime(frameStart - recordStartedAt);
                 Color back{0.80f, 0.12f, 0.10f, 0.95f};
-                if (recFinishing) {
+                if (finishing) {
                     words = "Finishing...";
                     back = {0.62f, 0.42f, 0.08f, 0.95f};
                 } else if (!recLive) {
                     words = "Connecting...";
                     back = {0.122f, 0.129f, 0.137f, 0.86f};
                 }
-                const bool dot = recLive && !recFinishing;
+                const bool dot = recLive && !finishing;
                 const double chipWidth = ui.textWidth(words, 13) + (dot ? 44 : 24), chipX = panelX / 2 - chipWidth / 2;
                 ui.rect(chipX, 10, chipWidth, 28, back, 5);
                 if (dot && std::fmod(frameStart, 1.0) < 0.6) ui.rect(chipX + 11, 10 + 9, 10, 10, white, 5);

@@ -5,6 +5,6 @@ context/
 simulator/build/
 streamer/drive_arm.log
 screenshots/
-# Recordings stay on this computer, all but the one kept as an example.
+# Recordings stay on this computer, all but the demonstration made by streamer/make_demo.py.
 streamer/recordings/*
-!streamer/recordings/test.txt
+!streamer/recordings/demo.txt

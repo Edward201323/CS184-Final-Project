@@ -149,3 +149,30 @@ bool loadStl(const std::string& path, Mesh& mesh, std::string& error) {
     }
     return true;
 }
+
+std::vector<Vec3> outermostPoints(const Mesh& mesh, int directions) {
+    const double kPi = 3.14159265358979323846;
+    // Directions wound round the sphere in a spiral, each turned from the last by the golden angle.
+    std::vector<Vec3> ways;
+    for (int i = 0; i < directions; ++i) {
+        const double z = 1 - 2 * (i + 0.5) / directions, r = std::sqrt(1 - z * z), turn = i * kPi * (3 - std::sqrt(5.0));
+        ways.push_back({r * std::cos(turn), r * std::sin(turn), z});
+    }
+    std::vector<size_t> furthest(ways.size(), 0);
+    std::vector<double> reach(ways.size(), -1e300);
+    const size_t count = mesh.vertices.size() / 6;
+    for (size_t v = 0; v < count; ++v) {
+        const Vec3 p{mesh.vertices[v * 6], mesh.vertices[v * 6 + 1], mesh.vertices[v * 6 + 2]};
+        for (size_t w = 0; w < ways.size(); ++w) {
+            const double along = dot(p, ways[w]);
+            if (along > reach[w]) reach[w] = along, furthest[w] = v;
+        }
+    }
+    // Many directions pick the same corner; keep each once.
+    std::sort(furthest.begin(), furthest.end());
+    furthest.erase(std::unique(furthest.begin(), furthest.end()), furthest.end());
+    std::vector<Vec3> points;
+    if (!count) return points;
+    for (size_t v : furthest) points.push_back({mesh.vertices[v * 6], mesh.vertices[v * 6 + 1], mesh.vertices[v * 6 + 2]});
+    return points;
+}

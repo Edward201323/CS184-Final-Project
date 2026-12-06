@@ -2,6 +2,7 @@
 // The reverse of kinematics.h, and like it the project's own code.
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include "math3d.h"
@@ -33,8 +34,14 @@ struct IkJoint {
 // It stops when the tip is within a tenth of a millimetre, or after
 // `iterations` steps. Starting from a nearby pose, as when a target is
 // dragged about, a handful of steps is enough.
+//
+// `depth`, if given, says how far into something solid a set of joint values
+// puts the arm, in metres: zero or less when it is clear. The solver then
+// takes no step that leaves the arm deeper in than it was and deeper than
+// zero: where a whole step would, it keeps only the joints' turns that do not.
+using IkDepth = std::function<double(const std::vector<double>&)>;
 double solveIk(const Robot& robot, std::vector<double>& jointValues, const std::vector<IkJoint>& chain, int tipLink,
-               Vec3 target, int iterations = 30);
+               Vec3 target, int iterations = 30, const IkDepth& depth = nullptr);
 
 // The same, for a target that may be far from where the arm is. solveIk()
 // only ever improves on the shape it starts in, and can end up with a joint
@@ -44,4 +51,4 @@ double solveIk(const Robot& robot, std::vector<double>& jointValues, const std::
 // answer that gets nearest. The answer can be a quite different shape of the
 // arm from the one it started in.
 double solveIkAnywhere(const Robot& robot, std::vector<double>& jointValues, const std::vector<IkJoint>& chain, int tipLink,
-                       Vec3 target, int tries = 16);
+                       Vec3 target, int tries = 16, const IkDepth& depth = nullptr);

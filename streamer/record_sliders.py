@@ -18,6 +18,13 @@ recorder's own format. When it is told to finish it goes back to rest in the
 same gentle way, so that the recording starts and ends there, as a recording
 made by hand should.
 
+With --exact the pretend arm goes straight to each pose it is sent, with no
+easing of its own and only a cap a quarter above SLIDER_SPEED, which evens out
+poses that arrive in fits and starts. The simulator uses this: it does the
+easing itself, with the same limits, because it also has to stop the arm at
+the table, and only it knows where the table is. The move back to rest at the
+end is still made here if the arm is not already there.
+
 With --no-save nothing is written: the sliders just pose the pretend arm,
 which is what the simulator's "Edit servos" does when "Move the real arm" is
 switched off.
@@ -40,6 +47,7 @@ from stream_angles import CALIBRATION, HOST, JOINTS, PORT, RECORDINGS, format_sa
 
 SLIDER_SPEED = 40  # degrees/s: the fastest any joint of the pretend arm goes
 SLIDER_ACCEL = 60  # degrees/s per second: how quickly a joint may speed up or slow down
+EXACT_SPEED = 1.25 * SLIDER_SPEED  # degrees/s: with --exact, how fast it catches up with the pose it is sent
 GRIPPER_DEGREES = 122  # the gripper's 0-1 in degrees, so the same limits cover it
 # One degree in a sample's units: radians for the five joints, a fraction of its travel for the gripper.
 DEGREE = [math.radians(1)] * 5 + [1 / GRIPPER_DEGREES]
@@ -76,10 +84,12 @@ def limits(calibration: dict) -> tuple[list[float], list[float]]:
     return lows, highs
 
 
-def record(path, calibration: dict, goals, hz: float, udp_port: int) -> int:
+def record(path, calibration: dict, goals, hz: float, udp_port: int, exact: bool = False) -> int:
     """Follow `goals` with a pretend arm until they are done, saving and sending every pose. Returns how many.
 
-    With `path` None the poses are sent but not saved.
+    With `path` None the poses are sent but not saved. With `exact` the arm
+    goes straight to each pose asked for, a little faster than SLIDER_SPEED at
+    most: whoever sends them has done the easing.
     """
     lows, highs = limits(calibration)
     rest = P.to_angles(P.rest_pose(calibration), calibration)
@@ -124,7 +134,14 @@ def record(path, calibration: dict, goals, hz: float, udp_port: int) -> int:
                 if asked is not None:
                     # Never past what the real arm can reach.
                     wanted = [min(max(w, low), high) for w, low, high in zip(asked, lows, highs)]
-                step(wanted)
+                if exact:
+                    # The poses come once per frame of the simulator, which is not quite once
+                    # per sample here, so catch up at a capped speed instead of in jumps.
+                    reach = [EXACT_SPEED * degree / hz for degree in DEGREE]
+                    pose = [p + min(max(w - p, -r), r) for p, w, r in zip(pose, wanted, reach)]
+                    speed = [0.0] * len(JOINTS)
+                else:
+                    step(wanted)
                 t = time.time()
                 save(pose, t)
         except KeyboardInterrupt:
@@ -143,6 +160,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Make a recording from the simulator's sliders, without the arm.")
     parser.add_argument("name", nargs="?", help="name for the recording")
     parser.add_argument("--no-save", action="store_true", help="only move the pretend arm; write no recording")
+    parser.add_argument("--exact", action="store_true", help="put the arm straight in each pose sent, with no easing of its own")
     parser.add_argument("--hz", type=float, default=120, help="samples per second (default: 120)")
     parser.add_argument("--udp-port", type=int, default=PORT, help=f"UDP port on {HOST} the simulator listens on (default: {PORT})")
     args = parser.parse_args()
@@ -158,7 +176,7 @@ def main() -> int:
         if path.exists():
             sys.exit(f"{path} already exists; pick another name.")
         path.parent.mkdir(parents=True, exist_ok=True)
-    count = record(path, json.loads(CALIBRATION.read_text()), Goals(), args.hz, args.udp_port)
+    count = record(path, json.loads(CALIBRATION.read_text()), Goals(), args.hz, args.udp_port, args.exact)
     print(f"Saved {path} ({count} samples)" if path else "Back at rest.", flush=True)
     return 0
 

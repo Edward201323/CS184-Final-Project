@@ -40,7 +40,7 @@ Vec3 solve3(const double a[3][3], Vec3 b) {
 }  // namespace
 
 double solveIk(const Robot& robot, std::vector<double>& jointValues, const std::vector<IkJoint>& chain, int tipLink,
-               Vec3 target, int iterations) {
+               Vec3 target, int iterations, const IkDepth& depth) {
     const size_t n = chain.size();
     std::vector<Vec3> columns(n);  // the Jacobian: how the tip moves per radian of each joint
     std::vector<double> turns(n);
@@ -103,19 +103,42 @@ double solveIk(const Robot& robot, std::vector<double>& jointValues, const std::
         double biggest = 0;
         for (size_t c = 0; c < n; ++c) biggest = std::max(biggest, std::fabs(turns[c]));
         const double shrink = biggest > kBiggestTurn ? kBiggestTurn / biggest : 1;
+        std::vector<double> next = jointValues;
         for (size_t c = 0; c < n; ++c) {
             if (held[c]) continue;
-            double& value = jointValues[chain[c].joint];
+            double& value = next[chain[c].joint];
             value = std::min(std::max(value + turns[c] * shrink, chain[c].lower), chain[c].upper);
         }
+        if (depth) {
+            // Not into anything solid. A step is fine if it leaves the arm clear, or
+            // at least no deeper in than it already was, so an arm that starts
+            // inside something can always come out.
+            const double now = depth(jointValues);
+            auto fine = [&](const std::vector<double>& values) {
+                const double then = depth(values);
+                return then <= 0 || then <= now;
+            };
+            if (!fine(next)) {
+                // Keep the turns that are fine by themselves, one joint after another:
+                // the arm slides along the surface instead of stopping dead.
+                std::vector<double> kept = jointValues;
+                for (size_t c = 0; c < n; ++c) {
+                    const int joint = chain[c].joint;
+                    kept[joint] = next[joint];
+                    if (!fine(kept)) kept[joint] = jointValues[joint];
+                }
+                next = kept;
+            }
+        }
+        jointValues = next;
     }
     return length(target - positionOf(forwardKinematics(robot, jointValues)[tipLink]));
 }
 
 double solveIkAnywhere(const Robot& robot, std::vector<double>& jointValues, const std::vector<IkJoint>& chain, int tipLink,
-                       Vec3 target, int tries) {
+                       Vec3 target, int tries, const IkDepth& depth) {
     std::vector<double> best = jointValues;
-    double bestMiss = solveIk(robot, best, chain, tipLink, target, 300);
+    double bestMiss = solveIk(robot, best, chain, tipLink, target, 300, depth);
     // The same starting shapes every time: each joint somewhere along its
     // travel, at spots spread evenly by a different stride for each joint.
     const double strides[4] = {0.6180339887, 0.7548776662, 0.5698402910, 0.8191725134};
@@ -126,7 +149,8 @@ double solveIkAnywhere(const Robot& robot, std::vector<double>& jointValues, con
             along -= std::floor(along);
             values[chain[c].joint] = chain[c].lower + along * (chain[c].upper - chain[c].lower);
         }
-        const double miss = solveIk(robot, values, chain, tipLink, target, 300);
+        const double miss = solveIk(robot, values, chain, tipLink, target, 300, depth);
+        if (depth && depth(values) > 0) continue;  // a shape that is inside something solid is no answer
         if (miss < bestMiss) bestMiss = miss, best = values;
     }
     jointValues = best;

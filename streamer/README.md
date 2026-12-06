@@ -26,7 +26,14 @@ that. Stopped before then, it leaves no file.
 `python streamer/test_record_armed.py` checks this on pretend servos.
 
 Recordings stay on this computer: git ignores everything in `recordings/`
-except `test.txt`, which is kept as an example.
+except `demo.txt`, a made-up demonstration that comes with the project. In
+about 45 seconds the arm unfolds, waves, sweeps from far left to far right at
+arm's length, picks something up on one side of the platform and puts it down
+on the other, draws a loop in the air and folds away. It starts and ends at
+rest, stays inside the calibrated range and clear of the table, and no joint
+goes faster than 110 degrees a second (the shoulder and elbow no faster than
+55). `python streamer/make_demo.py` writes it again from the list of poses at
+the top of that script.
 
 It can also make a recording with no arm at all. With **Use the real arm**
 switched off, the simulator starts `record_sliders.py`, which is not run by
@@ -36,7 +43,10 @@ faster than 40 degrees per second, takes about two thirds of a second to get
 up to that speed and as long to stop, and stays inside the real arm's
 calibrated range (`SLIDER_SPEED` and `SLIDER_ACCEL` in the script). It starts
 folded at rest and a move back to rest is added when you stop, so the result plays on the real arm like any
-other. A `#` line in the file's header says it was made this way.
+other. The simulator runs it with `--exact` and makes those gentle moves
+itself, a step each frame, because it also keeps the pretend arm out of the
+table and only it knows where the table is; the script then goes straight to
+each pose it is sent, and saves that. A `#` line in the file's header says it was made this way.
 `python streamer/test_record_sliders.py` checks it.
 
 Move the arm, then press Ctrl-C to stop and save. Read-only: no torque, no

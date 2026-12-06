@@ -93,6 +93,30 @@ def main():
         assert child.returncode == 0 and output.strip().split("\n")[-1] == "Back at rest.", output
         assert sorted(f.name for f in (scratch / "recordings").iterdir()) == before, "--no-save wrote a file"
         print("--no-save: moved the pretend arm, went back to rest, wrote nothing.")
+        # With --exact the pretend arm goes straight to each pose sent, with no easing, as the simulator needs.
+        child = subprocess.Popen(
+            [sys.executable, str(scratch / "record_sliders.py"), "exactly", "--exact", "--udp-port", "18499"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        time.sleep(0.4)
+        # A hundredth of a radian from rest at every joint, towards the middle of its travel so none is cut short.
+        near = [value - math.copysign(0.01, value) for value in rest[:5]] + [rest[5]]
+        child.stdin.write(" ".join(f"{value:.5f}" for value in near) + "\n")
+        child.stdin.flush()
+        time.sleep(0.3)
+        child.stdin.write("q\n")
+        child.stdin.flush()
+        output, _ = child.communicate(timeout=30)
+        assert child.returncode == 0, output
+        poses = [values for _, values in A.load_session(scratch / "recordings" / "exactly.txt")]
+        there = [k for k, pose in enumerate(poses) if all(abs(a - b) < 1e-4 for a, b in zip(pose, near))]
+        assert there, "never got to the pose that was sent"
+        leaving = max(k for k in range(there[0]) if all(abs(a - b) < 1e-4 for a, b in zip(poses[k], rest)))
+        cap = math.radians(R.EXACT_SPEED) / 120
+        assert there[0] - leaving <= 3, f"took {there[0] - leaving} samples to cover a hundredth of a radian"
+        assert all(abs(poses[k][j] - poses[k - 1][j]) <= cap + 1e-5 for k in range(1, there[0] + 1) for j in range(5)), "faster than its cap"
+        assert all(abs(a - b) < 1e-4 for a, b in zip(poses[-1], rest)), "must still end back at rest"
+        print(f"--exact: reached the pose it was sent in {there[0] - leaving} samples, no faster than its cap, and still ended at rest.")
     print("All record_sliders checks passed.")
 
 

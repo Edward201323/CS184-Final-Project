@@ -22,3 +22,10 @@ bool loadStl(const std::string& path, Mesh& mesh, std::string& error);
 // than `creaseDegrees` to each other, the corner's normal becomes their
 // average, so light changes smoothly across them; sharper edges stay sharp.
 void smoothNormals(Mesh& mesh, double creaseDegrees);
+
+// The corners of a mesh's outline: for each of `directions` directions spread
+// evenly round a sphere, the vertex that sticks out furthest that way. Enough
+// of them stand in for the whole mesh when the question is whether any of it
+// has gone past a flat surface, such as a table: the first point of a solid
+// to cross a plane is always one that sticks out furthest towards it.
+std::vector<Vec3> outermostPoints(const Mesh& mesh, int directions);

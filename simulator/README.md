@@ -85,10 +85,10 @@ uses the arm's serial port:
 | Live arm | `stream_angles.py live` |
 | Play, with Move the real arm off | `stream_angles.py replay --controls`, sent pause, speed, loop and seek through a pipe |
 | + New recording, with the real arm | `record.py --armed`, sent "go" through a pipe when the countdown ends |
-| + New recording, with the sliders | `record_sliders.py`, sent the sliders' pose through a pipe |
+| + New recording, with the sliders | `record_sliders.py --exact`, sent through a pipe the pose the simulator has moved the pretend arm to |
 | Edit servos, with Move the real arm on | `drive_arm.py`, sent the sliders' pose through a pipe |
-| Edit servos, with it off | `record_sliders.py --no-save`, likewise |
-| Move the gripper | `record_sliders.py --no-save` again: the solver's joint angles go down the pipe as a slider pose |
+| Edit servos, with it off | `record_sliders.py --no-save --exact`, likewise |
+| Move the gripper | The same again: the solver's joint angles become the pose the pretend arm heads for |
 | Play, with Move the real arm on | `play_on_arm.py --from-anywhere`, with the menu's clicks standing in for its Enter and Ctrl-C |
 
 Starting one from a second terminal still works.
@@ -131,6 +131,7 @@ The arm stays in its last pose when nothing is arriving.
 | `--click X Y` | Pretend the mouse was clicked at that point of the window. Can be given several times; the clicks then come 1.5 seconds apart, the first after 1 second. For testing the menu |
 | `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done. In it `<` is Backspace, `^` is select all, `[` is the left arrow and `{` is Shift with the left arrow. For testing the menu |
 | `--drag X0 Y0 X1 Y1` | Pretend the mouse was pressed at the first point, dragged to the second over about a second, and let go. Can be given several times; comes after the pretend clicks. For testing the gripper's target |
+| `--check-table NAME` | Say whether a recording ever puts the model of the arm into the table, and quit without opening a window. NAME is a recording's name or its file |
 | `--check-ik N` | Try the inverse kinematics on N random poses, print how close it gets, and quit without opening a window. See "Inverse kinematics" below |
 | `--press KEYS` | Pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend clicks and drags are done: `r`, `1`, `2`, `3`, `p` and a space as themselves, `P` for Shift-P, `<` for Delete, `!` for Enter, `~` for Esc. For testing the menu |
 | `--frame-log FILE.csv` | Write one line per frame, for plotting: see "Frame log" below |
@@ -169,6 +170,42 @@ writes one line for every frame drawn until the simulator quits:
 | `sample_seq` | The sequence number of the sample the frame drew, if a new one had arrived; empty if not |
 | `sample_age_ms` | How old that sample was when the frame picked it up: the time since the streamer stamped it, which for the live arm is just before the motors were read |
 
+## The table
+
+The arm on screen cannot be moved into the platform it stands on, or into the
+ground beside it. This covers everything that moves a pretend arm: **Move the
+gripper**, **Edit servos** with **Move the real arm** unticked, and recording
+with the sliders. A slider that would push the arm into the table stops, and
+goes back to where the joint is; the gripper's ball can be dragged onto the
+table but the arm will not follow it through. "The table is in the way" shows
+over the view when that happens. From the rest position, for example,
+Shoulder lift will not go up by itself, because that swings the folded
+gripper down into the table: open the elbow first, or drag the ball.
+
+How it works: for each link, about 160 corner points of its meshes are picked
+once at startup, the points that stick out furthest in each direction
+(`outermostPoints` in `src/stl.cpp`). The first part of a solid to cross a
+flat surface is always such a point, so testing those points against the
+table's height is enough. The pretend arm is moved by the simulator one small
+step per frame, with the same speed and acceleration limits as before, and a
+step is only taken if it leaves every point above the table, or at least no
+deeper than it was. When a whole step is refused, the joints' moves are tried
+one at a time, so the arm slides along the table instead of stopping dead.
+The solver for the ball works under the same rule. It does not check the arm
+against itself.
+
+The real arm is not held back by any of this: live view, playback and Edit
+servos on the real arm are unchanged.
+
+```sh
+simulator/build/simulator --check-table NAME
+```
+
+puts every pose of a recording through the model and says whether the arm is
+ever in the table, and by how much, without opening a window. A recording
+made by hand can show a fraction of a millimetre, which is the model not
+matching the real arm exactly.
+
 ## Inverse kinematics
 
 Forward kinematics takes joint angles and gives where every link is. Inverse
@@ -199,7 +236,8 @@ the frame before, so the arm follows smoothly, but it can be led into a shape
 where a joint is against its limit and the ball is out of reach though another
 shape would reach it. When the ball is let go like that, the solver is run
 again from a spread of other starting shapes and the first that reaches is
-used. Nothing checks for the arm hitting the platform or itself.
+used. The arm is kept out of the table (see "The table" above); nothing
+checks for it hitting itself.
 
 ```sh
 simulator/build/simulator --check-ik 1000
@@ -233,7 +271,7 @@ in `assets/OpenSans-LICENSE.txt`), made once by `tools/make_font.py`.
 | File | What it does |
 | --- | --- |
 | `src/math3d.h` | Vectors, 4x4 matrices, rotations, camera matrices |
-| `src/stl.cpp` | Reads STL meshes (binary and ASCII) and smooths their normals across gentle edges |
+| `src/stl.cpp` | Reads STL meshes (binary and ASCII), smooths their normals across gentle edges, and picks the corner points used to keep the arm out of the table |
 | `src/urdf.cpp` | Reads the URDF: links, their meshes and colours, joints, limits |
 | `src/kinematics.cpp` | Forward kinematics: joint angles in, every link's position out |
 | `src/ik.cpp` | Inverse kinematics: where the gripper should be in, joint angles out |
