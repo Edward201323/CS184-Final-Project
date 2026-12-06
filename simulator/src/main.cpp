@@ -674,6 +674,14 @@ int main(int argc, char** argv) {
     double liveVolts = 0, lowestVolts = 0;
     const double kLowVolts = 4.2;  // below this the motor scripts wait for the supply; the servos cut out below 4.0
     double scannedAt = -10, recordStartedAt = 0;
+    // A new recording begins with a countdown, so its start is a moment that
+    // can be seen coming, and it shows plainly while it runs and when it ends.
+    const double kCountdown = 3;   // seconds from Start to the first saved sample
+    double countdownUntil = 0;     // when the countdown reaches zero; 0 while none is running
+    std::string pendingCompose;    // the slider recording that begins when it does
+    bool recLive = false;          // samples are being saved now
+    bool recFinishing = false;     // told to stop: the script is finishing off and saving
+    long long samplesAtGo = 0;     // how many samples had arrived when the real arm's recording was told to begin
     size_t firstShown = 0;       // how far the list of recordings is scrolled, in rows
     double scrollLeftOver = options.scroll;  // wheel movement not yet turned into whole rows
     bool withRealArm = true;     // a recording's Play also moves the real arm
@@ -757,6 +765,7 @@ int main(int argc, char** argv) {
         armVoltage.clear();
         playPaused = false;
         playAt = playTotal = liveVolts = lowestVolts = 0;
+        recLive = recFinishing = false;
         std::string problem;
         const bool withMotors = kind == Source::Edit || kind == Source::ArmPlayback;
         if (streamer.start(command, problem, withMotors)) {
@@ -780,11 +789,11 @@ int main(int argc, char** argv) {
             if (playLoop) command.push_back("--loop");
             start(kind, name, command);
         } else if (kind == Source::Record) {
-            start(kind, name, {scripts + "/record.py", name, "--udp-port", port});
-            recordStartedAt = glfwGetTime();
+            // --armed: it reads the arm at once, so the screen follows it during the
+            // countdown, and saves nothing until it is sent "go" when the countdown ends.
+            start(kind, name, {scripts + "/record.py", name, "--udp-port", port, "--armed"});
         } else if (kind == Source::Compose) {
             start(kind, name, {scripts + "/record_sliders.py", name, "--udp-port", port});
-            recordStartedAt = glfwGetTime();
         } else if (kind == Source::Pose) {
             start(kind, name, {scripts + "/record_sliders.py", "--no-save", "--udp-port", port});
         } else if (kind == Source::Edit) {
@@ -808,6 +817,17 @@ int main(int argc, char** argv) {
         askedToFinish = true;
         playTotal = 0;  // no longer playing the recording
         armStatus = "Going back to rest...";
+    };
+    // Calls off a recording that is still counting down. Nothing has been saved yet.
+    auto cancelCountdown = [&]() {
+        countdownUntil = 0;
+        if (!pendingCompose.empty()) {
+            pendingCompose.clear();
+            notice = "Cancelled. Nothing was recorded.";
+            noticeIsError = false;
+        } else if (source == Source::Record) {
+            streamer.stop();  // it says how it ended in the usual way
+        }
     };
     auto togglePause = [&]() {
         playPaused = !playPaused;
@@ -953,7 +973,8 @@ int main(int argc, char** argv) {
         // The ball that marks where the gripper is wanted: a press that starts
         // on it picks it up, and it is held until the button comes up.
         const double viewPoints = menuShown ? windowWidth - kPanelWidth : windowWidth;  // the 3D view's width
-        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && (source == Source::Pose || source == Source::Compose);
+        const bool ikOn = menuShown && tipLink >= 0 && haveRanges && !recFinishing &&
+                          (source == Source::Pose || source == Source::Compose);
         const bool ikLetGo = ikGrabbed && (!held || !ikOn);
         if (ikLetGo) ikGrabbed = false;
         ikHover = false;
@@ -1164,7 +1185,20 @@ int main(int argc, char** argv) {
                 } else if (source == Source::Pose) {
                     notice = noticeIsError ? "Edit servos stopped: " + streamer.lastLine() : "";
                 } else if (source == Source::Record || source == Source::Compose) {
-                    notice = noticeIsError ? "Could not record: " + streamer.lastLine() : "Saved " + playing + ".";
+                    const std::string file = recordingsDir + "/" + playing + ".txt";
+                    if (noticeIsError) {
+                        notice = "Could not record: " + streamer.lastLine();
+                    } else if (!std::filesystem::exists(file)) {
+                        notice = "Cancelled. Nothing was recorded.";  // stopped before the first sample was saved
+                    } else {
+                        // Say plainly that it is over, and what there is to show for it.
+                        const std::string length = clockTime(recordingSeconds(file));
+                        notice = "Recording stopped. Saved " + playing + ", " + length + " long.";
+                        toast = "Stopped: saved " + playing + " (" + length + ")";
+                        toastUntil = frameStart + 4;
+                    }
+                    countdownUntil = 0;
+                    recLive = recFinishing = false;
                     scannedAt = -10;  // look for it now
                 } else {
                     notice = noticeIsError ? "Live stopped: " + streamer.lastLine() : "Live stopped.";
@@ -1192,6 +1226,28 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            // The countdown to a new recording has reached zero: begin.
+            if (countdownUntil > 0 && frameStart >= countdownUntil) {
+                countdownUntil = 0;
+                if (!pendingCompose.empty()) {
+                    const std::string name = pendingCompose;
+                    pendingCompose.clear();
+                    startSource(Source::Compose, name);
+                } else if (source == Source::Record) {
+                    streamer.send("go\n");  // record.py has been reading the arm all along; now it saves
+                    samplesAtGo = receiver.received;
+                }
+            }
+            // It counts as recording from the first sample that is saved: for the
+            // real arm the first to arrive after "go", for the sliders once they are up.
+            if (!recLive && countdownUntil == 0 &&
+                ((source == Source::Record && receiver.received > samplesAtGo) || (source == Source::Compose && haveRanges))) {
+                recLive = true;
+                recordStartedAt = frameStart;
+            }
+            const double countdownLeft = countdownUntil > 0 ? countdownUntil - frameStart : 0;
+            const std::string countingFor = !pendingCompose.empty() ? pendingCompose : playing;  // the recording about to begin
+
             // The keys the menu answers to. Space: pause or carry on with what is
             // playing on screen, or send the real arm back to rest, which is what its Stop button does.
             if (keySpace && source == Source::Recording) {
@@ -1203,8 +1259,10 @@ int main(int argc, char** argv) {
             const bool playKey = keySpace && idleOnRecording;      // Space on a recording's page: Play
             const bool deleteKey = keyDelete && idleOnRecording;   // Delete there: asks, as the button does
             if (keyEscape) {
-                // Escape says no to a question; with none being asked it quits.
-                if (!motorsOn() && page == Page::ConfirmEdit) {
+                // Escape says no to a question, or calls off a countdown; with neither it quits.
+                if (countdownUntil > 0) {
+                    cancelCountdown();
+                } else if (!motorsOn() && page == Page::ConfirmEdit) {
                     page = Page::Main;
                 } else if (!motorsOn() && (page == Page::ConfirmArmPlayback || page == Page::ConfirmDelete)) {
                     page = Page::Recording;
@@ -1286,16 +1344,20 @@ int main(int argc, char** argv) {
                 } else {
                     status = armStatus;
                 }
+            } else if (countdownUntil > 0) {
+                status = "Recording " + countingFor + " starts in " + std::to_string(static_cast<int>(std::ceil(countdownLeft))) + "." +
+                         (source == Source::Record ? " Get your hands on the arm; nothing is saved until the count reaches zero."
+                                                   : " The sliders appear when the count reaches zero.");
+            } else if (source == Source::Record && !recLive) {
+                status = "Recording " + playing + ": connecting to the arm...";
             } else if (source == Source::Record) {
-                char seconds[32];
-                std::snprintf(seconds, sizeof seconds, "%.0f s", frameStart - recordStartedAt);
-                status = "Recording " + playing + ", " + seconds + ". Move the arm by hand. Start and finish folded at rest"
-                         " if you will play it on the real arm.";
+                status = "Recording " + playing + ", " + clockTime(frameStart - recordStartedAt) +
+                         ". Move the arm by hand. Start and finish folded at rest if you will play it on the real arm.";
+            } else if (source == Source::Compose && recFinishing) {
+                status = "Finishing " + playing + ": the arm on screen goes back to rest, then it is saved.";
             } else if (source == Source::Compose) {
-                char seconds[32];
-                std::snprintf(seconds, sizeof seconds, "%.0f s", frameStart - recordStartedAt);
-                status = "Recording " + playing + ", " + seconds + ". The sliders move the arm on screen; the real arm is"
-                         " not touched.";
+                status = "Recording " + playing + (recLive ? ", " + clockTime(frameStart - recordStartedAt) : "") +
+                         ". The sliders move the arm on screen; the real arm is not touched.";
             } else if (source == Source::Pose) {
                 status = poseByIk ? "Move the gripper, on screen only. Drag the orange ball; the real arm is not touched."
                                   : "Edit servos, on screen only. The sliders move the arm on screen; the real arm is not touched.";
@@ -1425,13 +1487,22 @@ int main(int argc, char** argv) {
                     page = Page::Main;
                 }
                 if (wide("Cancel")) page = Page::Recording;
+            } else if (countdownUntil > 0) {
+                // Counting down to a recording: the only thing to do is call it off.
+                if (wide("Cancel")) cancelCountdown();
             } else if (source == Source::Record) {
-                if (wide("Stop and save")) streamer.stop();
+                // Space stops it too: the hands are on the arm, not the mouse.
+                if (wide("Stop and save (Space)") || keySpace) streamer.stop();
+            } else if (source == Source::Compose && recFinishing) {
+                // Nothing to press while the pretend arm goes back to rest and the file is saved.
             } else if (source == Source::Compose) {
                 if (haveRanges) drawSliders();
                 drawTarget();
                 // Told to finish, the script adds the way back to rest and saves by itself.
-                if (wide("Stop and save")) streamer.send("q\n");
+                if (wide("Stop and save (Space)") || keySpace) {
+                    streamer.send("q\n");
+                    recFinishing = true;
+                }
             } else if (source == Source::Pose) {
                 if (haveRanges) drawSliders();
                 drawTarget();
@@ -1462,7 +1533,16 @@ int main(int argc, char** argv) {
                         noticeIsError = true;
                     } else {
                         page = Page::Main;
-                        startSource(recordRealArm ? Source::Record : Source::Compose, name);
+                        notice.clear();
+                        if (recordRealArm) {
+                            // Start reading the arm now, so the screen follows it through
+                            // the countdown and a missing arm is found out before it ends.
+                            startSource(Source::Record, name);
+                            if (source == Source::Record) countdownUntil = frameStart + kCountdown;
+                        } else {
+                            pendingCompose = name;
+                            countdownUntil = frameStart + kCountdown;
+                        }
                     }
                 }
             } else if (page == Page::Recording) {
@@ -1705,6 +1785,7 @@ int main(int argc, char** argv) {
             if (source == Source::Live) following = "Live arm";
             if (source == Source::Recording) following = (playPaused ? "Paused " : "Playing ") + playing;
             if (source == Source::Record || source == Source::Compose) following = "Recording " + playing;
+            if (countdownUntil > 0) following = "Getting ready: " + countingFor;
             if (source == Source::Edit) following = "Edit servos";
             if (source == Source::Pose) following = poseByIk ? "Move the gripper" : "Edit servos, on screen";
             if (source == Source::ArmPlayback) following = "Playing " + playing + " on the arm";
@@ -1729,6 +1810,32 @@ int main(int argc, char** argv) {
                     ui.text(textLeft + 1, 12 + i * 17 + 1, words[i], 12, {0, 0, 0, 0.55f});  // a shadow, to read over a bright sky
                     ui.text(textLeft, 12 + i * 17, words[i], 12, white);
                 }
+            }
+            // A recording's start and stop, where they cannot be missed.
+            if (countdownUntil > 0) {
+                // The count, large, in the middle of the view.
+                const double middleX = panelX / 2, middleY = windowHeight / 2.0, box = 150, size = 84;
+                const std::string count = std::to_string(static_cast<int>(std::ceil(countdownLeft)));
+                const std::string caption = "Recording starts in";
+                ui.rect(middleX - box / 2, middleY - box / 2, box, box, {0.10f, 0.10f, 0.11f, 0.84f}, 18);
+                ui.text(middleX - ui.textWidth(caption, 12) / 2, middleY - box / 2 + 14, caption, 12, theme::text);
+                ui.text(middleX - ui.textWidth(count, size) / 2, middleY - size * 1.36 / 2 + 10, count, size, white);
+            } else if (source == Source::Record || source == Source::Compose) {
+                // Top middle: red with a blinking dot while samples are being saved, grey before and amber after.
+                std::string words = "REC  " + clockTime(frameStart - recordStartedAt);
+                Color back{0.80f, 0.12f, 0.10f, 0.95f};
+                if (recFinishing) {
+                    words = "Finishing...";
+                    back = {0.62f, 0.42f, 0.08f, 0.95f};
+                } else if (!recLive) {
+                    words = "Connecting...";
+                    back = {0.122f, 0.129f, 0.137f, 0.86f};
+                }
+                const bool dot = recLive && !recFinishing;
+                const double chipWidth = ui.textWidth(words, 13) + (dot ? 44 : 24), chipX = panelX / 2 - chipWidth / 2;
+                ui.rect(chipX, 10, chipWidth, 28, back, 5);
+                if (dot && std::fmod(frameStart, 1.0) < 0.6) ui.rect(chipX + 11, 10 + 9, 10, 10, white, 5);
+                ui.text(chipX + (dot ? 32 : 12), 10 + (28 - 13 * 1.36) / 2, words, 13, white);
             }
             // From the gripper on screen to the ball, while they are apart: the arm is
             // on its way there, or, in amber, cannot get there.

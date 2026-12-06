@@ -18,7 +18,15 @@ streamer/record.py wave     # saves streamer/recordings/wave.txt
 ```
 
 The simulator's **+ New recording** button does the same and names the files
-`take-01`, `take-02` and so on.
+`take-01`, `take-02` and so on. It runs `record.py NAME --armed`: the arm is
+read and sent to the socket at once, so the screen follows it, but nothing is
+saved until a line arrives on standard input, which the menu sends when its
+3, 2, 1 countdown ends. The file's first sample is the first one read after
+that. Stopped before then, it leaves no file.
+`python streamer/test_record_armed.py` checks this on pretend servos.
+
+Recordings stay on this computer: git ignores everything in `recordings/`
+except `test.txt`, which is kept as an example.
 
 It can also make a recording with no arm at all. With **Use the real arm**
 switched off, the simulator starts `record_sliders.py`, which is not run by

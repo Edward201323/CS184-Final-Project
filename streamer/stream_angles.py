@@ -154,8 +154,12 @@ def live(args: argparse.Namespace) -> int:
     print(f"Reading {port} at {args.hz:g} Hz, sending to {HOST}:{args.udp_port}. Ctrl-C to stop.")
     if recording:
         print(f"Recording to {record_path}")
+    # Armed: the arm is read and sent from the start, but nothing is saved
+    # until a line arrives on standard input. The simulator's menu uses this
+    # to count down to the moment a recording begins.
+    go = Commands() if recording and getattr(args, "armed", False) else None
     show_status = sys.stdout.isatty()
-    seq = failed = 0
+    seq = failed = saved = 0
     read_times = []
     started = status_at = time.perf_counter()
     status_seq = 0
@@ -174,10 +178,15 @@ def live(args: argparse.Namespace) -> int:
             read_ms = (now - read_started) * 1000
             values = [math.radians(reading[name]) for name in JOINTS[:5]] + [reading["gripper"] / 100]
 
-            line = format_sample(seq, t, values)
-            sock.sendto(line.encode(), target)
-            if recording:
-                recording.write(f"{line} {read_ms:.3f}\n")
+            sock.sendto(format_sample(seq, t, values).encode(), target)
+            if go and (go.poll() or go.closed):
+                if go.closed:
+                    break  # whoever was to say go has gone
+                go = None
+                print("Recording started.", flush=True)
+            if recording and not go:
+                recording.write(f"{format_sample(saved, t, values)} {read_ms:.3f}\n")  # numbered from 0 in the file
+                saved += 1
             seq += 1
             read_times.append(read_ms)
 
@@ -195,6 +204,8 @@ def live(args: argparse.Namespace) -> int:
         elapsed = time.perf_counter() - started
         if recording:
             recording.close()
+            if not saved:
+                record_path.unlink(missing_ok=True)  # stopped before the first sample: leave no empty recording behind
         try:
             bus.disconnect(disable_torque=False)  # leave torque alone: read-only
         except Exception:
@@ -204,7 +215,7 @@ def live(args: argparse.Namespace) -> int:
     if read_times:
         print(f"Motor read time: median {statistics.median(read_times):.2f} ms, worst {max(read_times):.2f} ms.")
     if recording:
-        print(f"Saved {record_path}")
+        print(f"Saved {record_path} ({saved} samples)" if saved else "Nothing was recorded.")
     return code
 
 
