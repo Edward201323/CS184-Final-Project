@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Stream the SO-101 leader arm's joint angles over UDP, record them, replay them.
+
+    python stream_angles.py live                  # arm -> socket
+    python stream_angles.py live --record         # ... and save the session
+    python stream_angles.py replay sessions/X.txt # saved session -> socket, original timing
+    python stream_angles.py listen                # print what arrives on the socket
+
+One sample is one UDP datagram of plain text, eight space-separated fields:
+
+    seq  t  shoulder_pan  shoulder_lift  elbow_flex  wrist_flex  wrist_roll  gripper
+
+seq counts up from 0, t is Unix time in seconds, the five joint angles are in
+radians (0 = middle of the joint's calibrated travel) and gripper is 0-1
+(0 = closed). A recording holds the same lines plus a ninth field, the motor
+read time in milliseconds, under a few '#' comment lines.
+
+`live` is read-only: it never enables torque or writes to a servo.
+"""
+
+import argparse
+import glob
+import json
+import math
+import pathlib
+import socket
+import statistics
+import sys
+import time
+
+HOST, PORT = "127.0.0.1", 18400
+JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+CALIBRATION = (
+    pathlib.Path.home() / ".cache/huggingface/lerobot/calibration/teleoperators/so_leader/my_leader_arm.json"
+)
+SESSIONS = pathlib.Path(__file__).resolve().parent / "sessions"
+READ_RETRIES = 1
+STATUS_PERIOD = 0.5  # seconds between status-line updates
+
+
+def format_sample(seq: int, t: float, values: list[float]) -> str:
+    return f"{seq} {t:.6f} " + " ".join(f"{v:.5f}" for v in values)
+
+
+def parse_sample(text: str) -> tuple[int, float, list[float]]:
+    """Read a datagram or a recording line; fields after the eighth are ignored."""
+    fields = text.split()
+    if len(fields) < 2 + len(JOINTS):
+        raise ValueError(f"expected {2 + len(JOINTS)} fields, got {len(fields)}")
+    return int(fields[0]), float(fields[1]), [float(f) for f in fields[2 : 2 + len(JOINTS)]]
+
+
+def describe(values: list[float]) -> str:
+    """Latest pose for the status line: joints in degrees, gripper in percent."""
+    short = ("pan", "lift", "elbow", "wrist", "roll")
+    joints = "  ".join(f"{name} {math.degrees(v):+6.1f}" for name, v in zip(short, values))
+    return f"{joints}  grip {values[5] * 100:3.0f}%"
+
+
+def pace(hz: float):
+    """Yield `hz` times a second, without bursting to catch up after a stall."""
+    period = 1 / hz
+    deadline = time.perf_counter()
+    while True:
+        yield
+        deadline += period
+        delay = deadline - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        else:
+            deadline = time.perf_counter()
+
+
+def find_port() -> str:
+    ports = sorted(glob.glob("/dev/tty.usbmodem*") + glob.glob("/dev/ttyACM*"))
+    if len(ports) == 1:
+        return ports[0]
+    if not ports:
+        sys.exit("No USB serial port found. Is the arm's controller board plugged in?")
+    sys.exit("Several serial ports found, pick one with --port:\n  " + "\n  ".join(ports))
+
+
+def open_bus(port: str):
+    """Connect to the arm without the handshake or configure step, so nothing is written to it."""
+    # Imported here so replay and listen run without LeRobot installed.
+    from lerobot.motors import Motor, MotorCalibration, MotorNormMode
+    from lerobot.motors.feetech import FeetechMotorsBus
+
+    if not CALIBRATION.exists():
+        sys.exit(f"No calibration at {CALIBRATION}. Run servo-check/calibrate_leader.py first.")
+    saved = json.loads(CALIBRATION.read_text())
+    calibration = {name: MotorCalibration(**saved[name]) for name in JOINTS}
+    motors = {
+        name: Motor(
+            calibration[name].id,
+            "sts3215",
+            MotorNormMode.RANGE_0_100 if name == "gripper" else MotorNormMode.DEGREES,
+        )
+        for name in JOINTS
+    }
+    bus = FeetechMotorsBus(port=port, motors=motors, calibration=calibration)
+    bus.connect(handshake=False)
+    return bus, saved
+
+
+def live(args: argparse.Namespace) -> int:
+    port = args.port or find_port()
+    record_path = None
+    if args.record is not None:
+        record_path = pathlib.Path(args.record or SESSIONS / time.strftime("%Y%m%d-%H%M%S.txt"))
+        if record_path.exists():
+            sys.exit(f"{record_path} already exists; pick another name.")
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+
+    bus, saved_calibration = open_bus(port)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    target = (HOST, args.udp_port)
+    recording = record_path.open("x") if record_path else None
+    if recording:
+        recording.write(
+            "# so101-angles v1\n"
+            f"# columns: seq t_unix_s {' '.join(j + '_rad' for j in JOINTS[:5])} gripper_0to1 read_ms\n"
+            f"# recorded {time.strftime('%Y-%m-%dT%H:%M:%S%z')} at {args.hz:g} Hz\n"
+            f"# calibration: {json.dumps(saved_calibration)}\n"
+        )
+
+    print(f"Reading {port} at {args.hz:g} Hz, sending to {HOST}:{args.udp_port}. Ctrl-C to stop.")
+    if recording:
+        print(f"Recording to {record_path}")
+    show_status = sys.stdout.isatty()
+    seq = failed = 0
+    read_times = []
+    started = status_at = time.perf_counter()
+    status_seq = 0
+    code = 0
+    try:
+        for _ in pace(args.hz):
+            t = time.time()  # stamped before the read, so latency measured from it includes the read
+            read_started = time.perf_counter()
+            try:
+                # One sync-read packet returns all six positions from the same instant.
+                reading = bus.sync_read("Present_Position", num_retry=READ_RETRIES)
+            except ConnectionError:
+                failed += 1
+                continue
+            now = time.perf_counter()
+            read_ms = (now - read_started) * 1000
+            values = [math.radians(reading[name]) for name in JOINTS[:5]] + [reading["gripper"] / 100]
+
+            line = format_sample(seq, t, values)
+            sock.sendto(line.encode(), target)
+            if recording:
+                recording.write(f"{line} {read_ms:.3f}\n")
+            seq += 1
+            read_times.append(read_ms)
+
+            if show_status and now - status_at >= STATUS_PERIOD:
+                rate = (seq - status_seq) / (now - status_at)
+                sys.stdout.write(f"\r{rate:4.0f} Hz  {describe(values)}\033[K")
+                sys.stdout.flush()
+                status_at, status_seq = now, seq
+    except KeyboardInterrupt:
+        pass
+    except OSError as error:
+        print(f"\nLost the serial port ({error}). Was the arm unplugged?", file=sys.stderr)
+        code = 1
+    finally:
+        elapsed = time.perf_counter() - started
+        if recording:
+            recording.close()
+        try:
+            bus.disconnect(disable_torque=False)  # leave torque alone: read-only
+        except Exception:
+            pass  # the port is already gone
+
+    print(f"\nSent {seq} samples in {elapsed:.1f} s ({seq / elapsed:.1f} Hz), {failed} failed reads.")
+    if read_times:
+        print(f"Motor read time: median {statistics.median(read_times):.2f} ms, worst {max(read_times):.2f} ms.")
+    if recording:
+        print(f"Saved {record_path}")
+    return code
+
+
+def load_session(path: pathlib.Path) -> list[tuple[float, list[float]]]:
+    if not path.is_file():
+        sys.exit(f"No session file at {path}.")
+    samples = []
+    with path.open() as file:
+        for number, line in enumerate(file, 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            try:
+                _, t, values = parse_sample(line)
+            except ValueError as error:
+                sys.exit(f"{path}:{number}: {error}")
+            samples.append((t, values))
+    if not samples:
+        sys.exit(f"{path} has no samples.")
+    return samples
+
+
+def replay(args: argparse.Namespace) -> int:
+    samples = load_session(pathlib.Path(args.session))
+    first_t = samples[0][0]
+    offsets = [t - first_t for t, _ in samples]
+    duration = offsets[-1]
+    # Gap between the last sample of one pass and the first of the next.
+    step = statistics.median(b - a for a, b in zip(offsets, offsets[1:])) if len(offsets) > 1 else 0
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    target = (HOST, args.udp_port)
+    print(
+        f"Replaying {len(samples)} samples ({duration:.1f} s) to {HOST}:{args.udp_port}"
+        f" at {args.speed:g}x{', looping' if args.loop else ''}. Ctrl-C to stop."
+    )
+    seq = 0
+    try:
+        pass_start = time.perf_counter()
+        while True:
+            for offset, (_, values) in zip(offsets, samples):
+                delay = pass_start + offset / args.speed - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
+                # Restamped with the time of sending, so the receiver measures
+                # latency the same way for live and replayed samples.
+                sock.sendto(format_sample(seq, time.time(), values).encode(), target)
+                seq += 1
+            if not args.loop:
+                break
+            pass_start += (duration + step) / args.speed
+    except KeyboardInterrupt:
+        print()
+    print(f"Sent {seq} samples.")
+    return 0
+
+
+def listen(args: argparse.Namespace) -> int:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.bind((HOST, args.udp_port))
+    except OSError as error:
+        sys.exit(f"Cannot listen on {HOST}:{args.udp_port} ({error}). Is the simulator or another listener running?")
+    sock.settimeout(1)
+    print(f"Listening on {HOST}:{args.udp_port}. Ctrl-C to stop.")
+
+    expected_seq = None
+    window_start = time.perf_counter()
+    received = lost = 0
+    latencies = []
+    values = None
+    try:
+        while True:
+            try:
+                data = sock.recv(1024)
+            except TimeoutError:
+                data = None
+            if data:
+                try:
+                    seq, t, values = parse_sample(data.decode())
+                except ValueError as error:
+                    print(f"Bad datagram ({error}): {data!r}")
+                    continue
+                latencies.append((time.time() - t) * 1000)
+                # A lower number than expected means the sender restarted, not a loss.
+                if expected_seq is not None and seq > expected_seq:
+                    lost += seq - expected_seq
+                expected_seq = seq + 1
+                received += 1
+
+            now = time.perf_counter()
+            if now - window_start >= 1:
+                if received:
+                    print(
+                        f"{received / (now - window_start):4.0f} Hz  lost {lost}  "
+                        f"latency {statistics.median(latencies):.2f} ms (worst {max(latencies):.2f})  "
+                        f"{describe(values)}"
+                    )
+                else:
+                    print("   0 Hz  (nothing arriving)")
+                window_start, received, lost, latencies = now, 0, 0, []
+    except KeyboardInterrupt:
+        print()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Stream, record and replay SO-101 leader arm joint angles.")
+    parser.add_argument("--udp-port", type=int, default=PORT, help=f"UDP port on {HOST} (default: {PORT})")
+    modes = parser.add_subparsers(dest="mode", required=True)
+
+    live_parser = modes.add_parser("live", help="read the arm and send its angles")
+    live_parser.add_argument("--port", help="serial port of the arm (default: auto-detect)")
+    live_parser.add_argument("--hz", type=float, default=120, help="samples per second (default: 120)")
+    live_parser.add_argument(
+        "--record",
+        nargs="?",
+        const="",
+        metavar="FILE",
+        help="also save the session (default name: sessions/<date>-<time>.txt)",
+    )
+    live_parser.set_defaults(run=live)
+
+    replay_parser = modes.add_parser("replay", help="send a saved session with its original timing")
+    replay_parser.add_argument("session", help="file written by live --record")
+    replay_parser.add_argument("--loop", action="store_true", help="start again after the last sample")
+    replay_parser.add_argument("--speed", type=float, default=1, help="playback speed (default: 1)")
+    replay_parser.set_defaults(run=replay)
+
+    listen_parser = modes.add_parser("listen", help="print what arrives on the socket")
+    listen_parser.set_defaults(run=listen)
+
+    args = parser.parse_args()
+    if getattr(args, "hz", 1) <= 0 or getattr(args, "speed", 1) <= 0:
+        parser.error("--hz and --speed must be positive")
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
