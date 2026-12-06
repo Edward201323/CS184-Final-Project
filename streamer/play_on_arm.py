@@ -14,6 +14,10 @@ Ctrl-C at any time sends it back to rest early. A second Ctrl-C lets go of
 the arm at once, wherever it is; use that if something is being squeezed. It
 also heads back by itself if a joint cannot follow, which means something is
 in its way.
+
+Every position it reads from the arm is also sent to the streamer's socket, so
+the simulator shows where the arm really is while it plays. Nothing has to be
+listening.
 """
 
 import argparse
@@ -21,10 +25,11 @@ import bisect
 import math
 import pathlib
 import signal
+import socket
 import sys
 import time
 
-from stream_angles import JOINTS, RECORDINGS, find_port, load_session, open_bus
+from stream_angles import HOST, JOINTS, PORT, RECORDINGS, find_port, format_sample, load_session, open_bus
 
 TICKS_PER_DEGREE = 4096 / 360
 CONTROL_HZ = 60  # goal updates per second
@@ -75,6 +80,21 @@ def to_ticks(values: list[float], calibration: dict) -> list[int]:
     return pose
 
 
+def to_angles(ticks: list[int], calibration: dict) -> list[float]:
+    """Turn servo positions into what the streamer sends: radians from mid-travel, and the gripper as 0-1.
+
+    The inverse of to_ticks(), apart from its margin.
+    """
+    values = []
+    for name, position in zip(JOINTS, ticks):
+        low, high = calibration[name]["range_min"], calibration[name]["range_max"]
+        if name == "gripper":
+            values.append((position - low) / (high - low))
+        else:
+            values.append(math.radians((position - (low + high) / 2) * 360 / 4095))
+    return values
+
+
 def toward(pose: list[int], target: list[int], max_step: int) -> list[int]:
     """Move every joint of `pose` at most `max_step` ticks closer to `target`."""
     return [p + min(max(t - p, -max_step), max_step) for p, t in zip(pose, target)]
@@ -113,17 +133,47 @@ def build_track(home: list[int], targets: list[list[int]], offsets: list[float],
 
 
 class Driver:
-    """Sends poses to the arm at CONTROL_HZ and notices when a joint cannot follow."""
+    """Sends poses to the arm at CONTROL_HZ and notices when a joint cannot follow.
 
-    def __init__(self, bus) -> None:
+    Every position it reads is also sent to the simulator's socket.
+    """
+
+    def __init__(self, bus, calibration: dict, udp_port: int = PORT) -> None:
         self.bus = bus
+        self.calibration = calibration
         self.steps_behind = 0
         self.next_step = time.perf_counter()
         self.idle_volts = self.lowest_volts = None
+        self.target = (HOST, udp_port)
+        self.seq = 0
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setblocking(False)  # a send must never hold up the control loop
+        except OSError:
+            self.sock = None  # the arm plays the same with nobody watching
 
     def read(self) -> list[int]:
+        t = time.time()  # stamped before the read, as the streamer does
         reading = self.bus.sync_read("Present_Position", normalize=False, num_retry=RETRIES)
-        return [int(reading[name]) for name in JOINTS]
+        ticks = [int(reading[name]) for name in JOINTS]
+        self.show(t, ticks)
+        return ticks
+
+    def show(self, t: float, ticks: list[int]) -> None:
+        """Send one measured pose to the simulator, in the streamer's format.
+
+        These are the positions the arm reported, not the goals it was sent,
+        so a joint that lags shows up as it really is. Whether anything is
+        listening, or the send fails, makes no difference to the arm.
+        """
+        if self.sock is None:
+            return
+        try:
+            line = format_sample(self.seq, t, to_angles(ticks, self.calibration))
+            self.sock.sendto(line.encode(), self.target)
+        except OSError:
+            pass
+        self.seq += 1  # also after a failed send, so the gap shows as a lost sample
 
     def read_volts(self) -> float:
         """The lowest supply voltage any servo reports right now. Keeps the lowest ever seen."""
@@ -246,7 +296,7 @@ def release(bus) -> None:
         print("Torque is off; the arm is free to move by hand.")
 
 
-def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed: float) -> int:
+def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed: float, udp_port: int = PORT) -> int:
     """Drive the arm through `samples` and back to rest. Returns 0 only if the whole recording played."""
     stop = StopRequests()
     old_handler = signal.getsignal(signal.SIGINT)
@@ -261,7 +311,7 @@ def play(bus, calibration: dict, samples: list[tuple[float, list[float]]], speed
         print("Fold the arm into its rest position, clear the space around it, and keep your hands off.")
         input("Press Enter to start (Ctrl-C sends it back to rest; Ctrl-C twice lets go at once)... ")
 
-        driver = Driver(bus)
+        driver = Driver(bus, calibration, udp_port)
         home = driver.read()
         driver.idle_volts = driver.read_volts()
         lift, elbow = JOINTS.index("shoulder_lift"), JOINTS.index("elbow_flex")
@@ -361,6 +411,7 @@ def main() -> int:
     parser.add_argument("session", nargs="?", help="recording name or file (default: the newest one)")
     parser.add_argument("--speed", type=float, default=1, help="playback speed, at most 1 (default: 1)")
     parser.add_argument("--port", help="serial port of the arm (default: auto-detect)")
+    parser.add_argument("--udp-port", type=int, default=PORT, help=f"UDP port on {HOST} the simulator listens on (default: {PORT})")
     args = parser.parse_args()
     if not 0 < args.speed <= 1:
         parser.error("--speed must be above 0 and at most 1")
@@ -382,7 +433,7 @@ def main() -> int:
         bus, calibration = open_bus(args.port or find_port(), handshake=True)
     except (ConnectionError, RuntimeError) as error:
         sys.exit(f"Could not reach all six servos: {error}\nCheck power and cables, and that nothing else is using the arm.")
-    return play(bus, calibration, samples, args.speed)
+    return play(bus, calibration, samples, args.speed, args.udp_port)
 
 
 if __name__ == "__main__":

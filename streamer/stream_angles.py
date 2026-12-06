@@ -3,7 +3,7 @@
 
     python stream_angles.py live                  # arm -> socket
     python stream_angles.py live --record         # ... and save the session
-    python stream_angles.py replay recordings/X.txt  # saved session -> socket, original timing
+    python stream_angles.py replay recordings/X.txt  # saved session -> socket, original timing, then back to rest
     python stream_angles.py listen                # print what arrives on the socket
 
 One sample is one UDP datagram of plain text, eight space-separated fields:
@@ -36,6 +36,14 @@ CALIBRATION = (
 RECORDINGS = pathlib.Path(__file__).resolve().parent / "recordings"
 READ_RETRIES = 1
 STATUS_PERIOD = 0.5  # seconds between status-line updates
+
+# The arm folded down, in the units of a sample: read from the real arm on
+# 2026-12-05 at 21:25 under the calibration saved that day. Shoulder lift and
+# elbow rest against their end stops; the other joints are not held by anything.
+REST = [math.radians(a) for a in (1.6, -94.2, 96.7, 78.7, 86.4)] + [0.13]
+REST_WITHIN = 6  # degrees from REST, at shoulder lift and elbow, that still counts as resting
+RETURN_SPEED = 60  # peak degrees/s of any joint on the way back to rest after a replay
+GRIPPER_DEGREES = 122  # the gripper's 0-1 in degrees, so the speed cap covers it too
 
 
 def format_sample(seq: int, t: float, values: list[float]) -> str:
@@ -203,35 +211,69 @@ def load_session(path: pathlib.Path) -> list[tuple[float, list[float]]]:
     return samples
 
 
+def way_back(poses: list[list[float]], hz: float) -> list[list[float]]:
+    """Poses that take the arm from where a recording ends back to rest, `hz` of them a second.
+
+    Every joint goes straight there, starting and stopping gently, the one
+    with furthest to go peaking at RETURN_SPEED. A recording that started at
+    rest goes back to its own first pose; any other goes to REST. These poses
+    are worked out here, not measured. Empty if the recording ends at rest.
+    """
+    last, home = poses[-1], poses[0]
+    lift, elbow = JOINTS.index("shoulder_lift"), JOINTS.index("elbow_flex")
+    if max(abs(math.degrees(home[joint] - REST[joint])) for joint in (lift, elbow)) > REST_WITHIN:
+        home = REST
+    scale = [math.degrees(1)] * 5 + [GRIPPER_DEGREES]  # sample units -> degrees
+    apart = max(abs(a - b) * to_degrees for a, b, to_degrees in zip(last, home, scale))
+    # A cosine ease peaks at pi/2 times its average speed.
+    steps = math.ceil(apart / RETURN_SPEED * (math.pi / 2) * hz)
+    track = []
+    for step in range(1, steps):
+        eased = (1 - math.cos(math.pi * step / steps)) / 2
+        track.append([a + (b - a) * eased for a, b in zip(last, home)])
+    return track + [list(home)] if steps else []
+
+
 def replay(args: argparse.Namespace) -> int:
     samples = load_session(pathlib.Path(args.session))
     first_t = samples[0][0]
     offsets = [t - first_t for t, _ in samples]
     duration = offsets[-1]
-    # Gap between the last sample of one pass and the first of the next.
-    step = statistics.median(b - a for a, b in zip(offsets, offsets[1:])) if len(offsets) > 1 else 0
+    # Gap between one sample and the next, and between passes when looping.
+    step = statistics.median(b - a for a, b in zip(offsets, offsets[1:])) if len(offsets) > 1 else 1 / 120
+    home = [] if args.no_return else way_back([values for _, values in samples], 1 / step)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     target = (HOST, args.udp_port)
     print(
-        f"Replaying {len(samples)} samples ({duration:.1f} s) to {HOST}:{args.udp_port}"
-        f" at {args.speed:g}x{', looping' if args.loop else ''}. Ctrl-C to stop."
+        f"Replaying {len(samples)} samples ({duration:.1f} s) to {HOST}:{args.udp_port} at {args.speed:g}x"
+        f"{f', then {len(home) * step:.1f} s back to rest' if home else ''}{', looping' if args.loop else ''}."
+        " Ctrl-C to stop."
     )
     seq = 0
+
+    def send(values: list[float], at: float) -> None:
+        nonlocal seq
+        delay = at - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        # Restamped with the time of sending, so the receiver measures
+        # latency the same way for live and replayed samples.
+        sock.sendto(format_sample(seq, time.time(), values).encode(), target)
+        seq += 1
+
     try:
         pass_start = time.perf_counter()
         while True:
             for offset, (_, values) in zip(offsets, samples):
-                delay = pass_start + offset / args.speed - time.perf_counter()
-                if delay > 0:
-                    time.sleep(delay)
-                # Restamped with the time of sending, so the receiver measures
-                # latency the same way for live and replayed samples.
-                sock.sendto(format_sample(seq, time.time(), values).encode(), target)
-                seq += 1
+                send(values, pass_start + offset / args.speed)
+            # The way back is not part of the recording, so --speed leaves it alone.
+            pass_end = pass_start + duration / args.speed
+            for number, values in enumerate(home, 1):
+                send(values, pass_end + number * step)
             if not args.loop:
                 break
-            pass_start += (duration + step) / args.speed
+            pass_start = pass_end + len(home) * step + step / args.speed
     except KeyboardInterrupt:
         print()
     print(f"Sent {seq} samples.")
@@ -308,6 +350,9 @@ def main() -> int:
     replay_parser.add_argument("session", help="file written by live --record")
     replay_parser.add_argument("--loop", action="store_true", help="start again after the last sample")
     replay_parser.add_argument("--speed", type=float, default=1, help="playback speed (default: 1)")
+    replay_parser.add_argument(
+        "--no-return", action="store_true", help="stop at the recording's last pose instead of going back to rest"
+    )
     replay_parser.set_defaults(run=replay)
 
     listen_parser = modes.add_parser("listen", help="print what arrives on the socket")

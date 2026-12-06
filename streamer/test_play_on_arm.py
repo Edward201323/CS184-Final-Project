@@ -9,15 +9,17 @@ import contextlib
 import io
 import json
 import math
+import random
 import signal
 
 import play_on_arm as P
-from stream_angles import CALIBRATION, JOINTS
+from stream_angles import CALIBRATION, HOST, JOINTS, PORT, parse_sample
 
 CAL = json.loads(CALIBRATION.read_text())
 DEG = P.TICKS_PER_DEGREE
 REST = [2079, 870, 3034, 2857, 3030, 2221]  # ticks, as read from the real arm at rest (2026-12-05 21:25)
 LIFT = JOINTS.index("shoulder_lift")
+EPOCH = 1_800_000_000.0  # Unix time at which the simulated clock starts
 
 
 class Clock:
@@ -30,11 +32,38 @@ class Clock:
     def perf_counter(self):
         return self.t
 
+    def time(self):
+        return EPOCH + self.t
+
     def sleep(self, seconds):
         self.t += seconds
         for event in [e for e in self.events if e[0] <= self.t]:
             self.events.remove(event)
             event[1]()
+
+
+class FakeSocket:
+    """Stands in for the socket module: keeps every datagram instead of sending it.
+
+    With `broken`, every send fails, as if the network were down.
+    """
+
+    AF_INET = SOCK_DGRAM = None
+
+    def __init__(self, broken=False):
+        self.broken = broken
+        self.datagrams = []  # (bytes, address) pairs
+
+    def socket(self, family, kind):
+        return self
+
+    def setblocking(self, flag):
+        assert not flag, "a blocking send could hold up the control loop"
+
+    def sendto(self, data, address):
+        if self.broken:
+            raise OSError("Network is down")
+        self.datagrams.append((data, address))
 
 
 class FakeBus:
@@ -55,6 +84,7 @@ class FakeBus:
         self.wall = wall  # (joint index, highest tick it can reach), or None
         self.silent, self.reboot_at = silent, reboot_at
         self.sent = []  # every pose commanded with sync_write
+        self.readings = []  # (clock time, ticks) for every position reading that was answered
         self.goals_after_reboot = 0
         self.released_at = None
 
@@ -89,7 +119,8 @@ class FakeBus:
         if name == "Torque_Enable":
             return {joint: int(i in self.stiff) for i, joint in enumerate(JOINTS)}
         assert name == "Present_Position"
-        return {joint: round(p) for joint, p in zip(JOINTS, self.position)}
+        self.readings.append((self.clock.t, [round(p) for p in self.position]))
+        return dict(zip(JOINTS, self.readings[-1][1]))
 
     def write(self, name, joint, value, normalize=True, num_retry=0):
         assert name == "Goal_Position"
@@ -160,10 +191,25 @@ def recording(start, seconds=8.0, flick=False, come_back=False):
     return samples
 
 
-def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reboot_at=None, stays_stiff=False):
+def check_datagrams(bus):
+    """Every position the arm reported must have gone to the socket, in order, in the streamer's format."""
+    assert len(bus.datagrams) == len(bus.readings), "not one datagram per position reading"
+    for number, ((data, address), (read_at, ticks)) in enumerate(zip(bus.datagrams, bus.readings)):
+        assert address == (HOST, PORT)
+        seq, t, values = parse_sample(data.decode())
+        assert seq == number, "seq must count up from 0"
+        assert abs(t - (EPOCH + read_at)) < 1e-5, "the timestamp must be the moment the read started"
+        for joint, sent, measured in zip(JOINTS, values, angles(ticks)):
+            assert abs(sent - measured) <= 1e-5, (joint, sent, measured)  # 1e-5 rad is 0.007 encoder ticks
+
+
+def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reboot_at=None, stays_stiff=False,
+        broken_socket=False):
     clock = Clock()
     bus = FakeBus(clock, start, wall, silent, reboot_at)
     P.time = clock
+    P.socket = wire = FakeSocket(broken_socket)  # so no test sends anything to a simulator that is running
+    bus.datagrams = wire.datagrams
     builtins.input = lambda prompt="": ""
     for t in ctrl_c_at:
         clock.events.append((t, lambda: signal.raise_signal(signal.SIGINT)))
@@ -172,6 +218,8 @@ def run(name, start, samples, speed=1, wall=None, ctrl_c_at=(), silent=None, reb
         code = P.play(bus, CAL, samples, speed)
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler, "Ctrl-C handler not restored"
     assert bus.torque == stays_stiff, "torque left on"
+    if not broken_socket:
+        check_datagrams(bus)
     print(f"\n{name}: exit {code}, {clock.t:.1f} s")
     print("    | " + output.getvalue().strip().replace("\n", "\n    | "))
     return bus, code, clock
@@ -195,8 +243,23 @@ def main():
     track = P.build_track(REST, targets, [t - rec[0][0] for t, _ in rec], 1)
     glide = len(P.build_track(REST, targets[:1], [0], 1)) - 2  # steps spent reaching the first recorded pose
 
+    # The conversion used for the socket must undo the one used to drive the arm.
+    spin = random.Random(184)
+    for _ in range(2000):
+        ticks = [
+            spin.randint(CAL[joint]["range_min"] + P.MARGIN_TICKS, CAL[joint]["range_max"] - P.MARGIN_TICKS)
+            for joint in JOINTS
+        ]
+        assert P.to_ticks(P.to_angles(ticks, CAL), CAL) == ticks
+        assert P.to_angles(ticks, CAL) == angles(ticks)
+
     bus, code, clock = run("A. Whole recording, ending far from rest", REST, rec)
     out = len(track) - 1
+    whole_run = bus.sent
+    seconds = bus.readings[-1][0] - bus.readings[0][0]
+    print(f"    {len(bus.datagrams)} datagrams, one per position reading ({len(bus.datagrams) / seconds:.0f} per second),"
+          " each matching the simulated arm's position at that moment")
+    assert len(bus.datagrams) > out, "at least one datagram per control step"
     assert code == 0 and off_rest(bus) <= 2
     assert bus.sent[:out] == track[1:], "the arm was not sent the planned track"
     outward, back = steps_of(bus.sent[:out]), [s for s in steps_of(bus.sent[out:]) if s]
@@ -252,6 +315,10 @@ def main():
 
     bus, code, clock = run("K. Servos silent from 3.0 s on", REST, rec, silent=(3.0, 1e9), stays_stiff=True)
     assert code == 1 and clock.t < 3.0 + P.CONTACT_SECONDS + P.RELEASE_SECONDS + 2
+
+    bus, code, clock = run("L. Whole recording again, with every socket send failing", REST, rec, broken_socket=True)
+    assert code == 0 and off_rest(bus) <= 2 and not bus.datagrams
+    assert bus.sent == whole_run, "a failing socket changed what the arm was sent"
 
     print("\nAll simulated-arm checks passed.")
 

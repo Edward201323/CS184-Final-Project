@@ -55,6 +55,12 @@ in the supply voltage does, and it says so. At the end it prints the supply
 voltage before starting and the lowest reading during the move, and switches
 torque off one servo at a time, naming any servo that did not confirm.
 
+While it runs, every position it reads from the arm (60 a second) is also sent
+to the socket in the format below, so the simulator shows where the arm really
+is: the measured positions, not the goals it was sent. Nothing has to be
+listening, and a failed send changes nothing for the arm. `--udp-port N`
+changes the port.
+
 `test_play_on_arm.py` runs all of this against a simulated arm, with no
 hardware: `python streamer/test_play_on_arm.py`.
 
@@ -64,7 +70,7 @@ From the project folder:
 
 ```sh
 streamer/stream_angles.py live                               # arm -> socket, Ctrl-C to stop
-streamer/stream_angles.py replay streamer/recordings/wave.txt  # recording -> socket, original timing
+streamer/stream_angles.py replay streamer/recordings/wave.txt  # recording -> socket, original timing, then back to rest
 streamer/stream_angles.py replay streamer/recordings/wave.txt --loop
 streamer/stream_angles.py listen                             # print what arrives, once a second
 ```
@@ -74,9 +80,18 @@ streamer/stream_angles.py listen                             # print what arrive
 recording being made. `replay --speed 2` plays twice as fast. `--udp-port N`,
 placed before the mode, changes the port for any of them.
 
-`listen` stands in for the simulator: run it in a second terminal to see the
-sample rate, lost samples, latency and the current pose. It and the simulator
-cannot both listen on the same port.
+`replay` ends by moving the arm back to rest, so the simulator finishes folded
+up as the real arm does, and `--loop` starts each pass from there. Every joint
+goes straight to the pose the recording started in, starting and stopping
+gently and no faster than 60 degrees per second; a recording that did not
+start at rest goes to the rest position below instead. These last samples are
+worked out by `replay`, not measured, and `--speed` does not change them.
+`--no-return` leaves them out and stops at the recording's last pose.
+
+The simulator is `simulator/build/simulator`; see `simulator/README.md`.
+`listen` stands in for it: run it in a second terminal to see the sample rate,
+lost samples, latency and the current pose. It and the simulator cannot both
+listen on the same port.
 
 `replay` and `listen` need only Python; everything that touches the arm needs
 LeRobot and the saved calibration.
