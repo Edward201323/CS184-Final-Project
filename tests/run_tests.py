@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the simulator and run every test in the project. No arm needed; takes about three minutes.
 
-    python run_tests.py              # everything
-    python run_tests.py --no-menu    # skip the part that opens simulator windows (about a minute and a half)
+    python tests/run_tests.py              # everything
+    python tests/run_tests.py --no-menu    # skip the part that opens simulator windows (about a minute and a half)
 
 Nothing here touches the real arm, the serial port or the project's own
 recordings. The motors' scripts are run against simulated servos.
@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parent
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 SIM = ROOT / "simulator"
 BUILD = SIM / "build"
 PYTHON = sys.executable

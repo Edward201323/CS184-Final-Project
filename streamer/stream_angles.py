@@ -114,7 +114,7 @@ def open_bus(port: str, handshake: bool = False):
     from lerobot.motors.feetech import FeetechMotorsBus
 
     if not CALIBRATION.exists():
-        sys.exit(f"No calibration at {CALIBRATION}. Run servo-check/calibrate_leader.py first.")
+        sys.exit(f"No calibration at {CALIBRATION}. Run tests/servo-check/calibrate_leader.py first.")
     saved = json.loads(CALIBRATION.read_text())
     calibration = {name: MotorCalibration(**saved[name]) for name in JOINTS}
     motors = {

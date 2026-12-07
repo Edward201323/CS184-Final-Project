@@ -100,11 +100,11 @@ simulator/build/simulator --play demo
 Drag to look around, W A S D to move, and 1, 2, 3 for the fixed views.
 
 ```sh
-python run_tests.py    # 12 suites, about two minutes, no arm needed
+python tests/run_tests.py    # 12 suites, about two minutes, no arm needed
 ```
 
 ## More detail
 
 - [`simulator/`](simulator/README.md): how everything works and is drawn, every option, the tests
 - [`streamer/`](streamer/README.md): the socket and recording formats, and the scripts that drive the motors
-- [`servo-check/`](servo-check/README.md): the first hardware checks
+- [`tests/servo-check/`](tests/servo-check/README.md): the first hardware checks

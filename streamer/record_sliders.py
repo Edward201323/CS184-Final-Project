@@ -169,7 +169,7 @@ def main() -> int:
     if sys.stdin.isatty():
         sys.exit("This is started by the simulator's menu, which sends it the poses to move to.")
     if not CALIBRATION.exists():
-        sys.exit(f"No calibration at {CALIBRATION}, so the sliders' limits are unknown. Run servo-check/calibrate_leader.py first.")
+        sys.exit(f"No calibration at {CALIBRATION}, so the sliders' limits are unknown. Run tests/servo-check/calibrate_leader.py first.")
     path = None
     if args.name:
         path = RECORDINGS / f"{args.name.removesuffix('.txt')}.txt"

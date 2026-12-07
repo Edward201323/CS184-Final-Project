@@ -214,7 +214,7 @@ calibration in use.
 
 ## Tests
 
-`python run_tests.py`, from the project folder, runs all of these and the
+`python tests/run_tests.py`, from the project folder, runs all of these and the
 simulator's own; see `simulator/README.md`. None needs the arm: the scripts
 that drive the motors are run against simulated servos, with a clock that
 runs as fast as the code can loop.

@@ -210,14 +210,14 @@ writes one line for every frame drawn until the simulator quits:
 From the project folder:
 
 ```sh
-python run_tests.py
+python tests/run_tests.py
 ```
 
 builds the simulator and runs every test in the project, the streamer's
 included: about two minutes, no arm needed. Nothing in it touches
 the real arm, the serial port or your recordings; the scripts that drive the
 motors are run against simulated servos. Simulator windows open and close
-during the last part; `python run_tests.py --no-menu` skips that part.
+during the last part; `python tests/run_tests.py --no-menu` skips that part.
 
 | Suite | Command by itself | What it checks |
 | --- | --- | --- |
@@ -238,7 +238,7 @@ simulator/build/simulator --do "click-on demo; click-on Move the real arm; click
 `--help` lists the steps. `python simulator/test_menu.py playback` runs only
 the scenarios with "playback" in their name, and `-v` lists every check.
 Recording a video is one of the scenarios; the app wrapper is not tested by
-`run_tests.py`.
+`tests/run_tests.py`.
 Each scenario runs in a folder of its own with made-up recordings and
 stand-ins for the scripts in `streamer/`; the stand-ins run those scripts'
 real code against pretend servos.
@@ -246,7 +246,7 @@ real code against pretend servos.
 Not covered by any test, because they need a person or the hardware: a real
 mouse (hovering, dragging a slider or the playback bar, placing the cursor in
 a name by clicking, double click), the clipboard keys, a real scroll wheel,
-the real arm and its supply, and `servo-check/`.
+the real arm and its supply, and `tests/servo-check/`.
 
 ## The table
 

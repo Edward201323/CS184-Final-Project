@@ -130,7 +130,7 @@ def drive(bus, calibration: dict, goals, udp_port: int = PORT, log=None) -> int:
     try:
         modes = bus.sync_read("Operating_Mode", normalize=False, num_retry=P.RETRIES)
         if any(mode != P.POSITION_MODE for mode in modes.values()):
-            print("The servos are not in position mode. Run servo-check/calibrate_leader.py first.", file=sys.stderr)
+            print("The servos are not in position mode. Run tests/servo-check/calibrate_leader.py first.", file=sys.stderr)
             return 1
 
         driver = PatientDriver(bus, calibration, udp_port, log)
