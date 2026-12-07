@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SO-101 Simulator: CS184 final report</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f6;color:#152e34;font:17px/1.55 'Helvetica Neue',Arial,sans-serif}
+main{max-width:900px;margin:auto;padding:48px 34px 64px}
+header{border-top:6px solid #087869;padding-top:18px}
+small{font-size:.9rem;color:#435e60}
+h1{font:bold clamp(2.5rem,6.5vw,4rem)/1 Georgia,serif;letter-spacing:-.04em;margin:.3em 0 .2em}
+h2{font:bold 1.55rem Georgia,serif;margin:1.6em 0 .35em;border-top:1px solid #99ada9;padding-top:.7em}
+h3{font:bold 1.08rem 'Helvetica Neue',Arial,sans-serif;margin:1.2em 0 .2em}
+p{margin:.35em 0 .75em}
+ul{margin:.3em 0 .8em;padding-left:1.2em}
+li{margin:.2em 0}
+a{color:#005e55;text-underline-offset:3px}
+code{font:.92em ui-monospace,Menlo,monospace;background:#e5f1ed;padding:0 .25em;border-radius:3px}
+.tagline{font-size:1.2rem;margin:.2em 0 .5em}
+nav{display:flex;gap:1.3rem;flex-wrap:wrap;border-top:1px solid #99ada9;margin-top:16px;padding-top:12px;font-weight:600}
+figure{margin:1.1rem 0}
+figure img,figure video{display:block;width:100%;height:auto;border-radius:6px;background:#dfe7e5}
+figcaption{font-size:.9rem;line-height:1.4;color:#435e60;margin-top:.4rem}
+.two{display:grid;grid-template-columns:3fr 4.8fr;gap:1rem;align-items:start}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;align-items:start}
+.three figure,.two figure{margin:0}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.box{background:#e5f1ed;border-radius:6px;padding:.8rem 1.1rem}
+.box h3{margin-top:0}
+.box ul{margin-bottom:0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin:.6rem 0 1rem}
+th,td{text-align:left;vertical-align:top;padding:.34rem .5rem;border-bottom:1px solid #bed2cd}
+thead th{font-size:.9rem;color:#435e60}
+td:nth-child(2){font-weight:700;color:#075b53;white-space:nowrap}
+ol.refs{padding-left:1.4em;font-size:.95rem}
+ol.refs li{margin:.25em 0}
+@media(max-width:640px){main{padding:24px 18px}.two,.three,.split{grid-template-columns:1fr}}
+@page{size:letter;margin:.55in}
+@media print{
+ body{background:#fff;font-size:9.2pt;line-height:1.3}
+ main{padding:0;max-width:none}
+ header{border-top-width:4px;padding-top:8pt}
+ h1{font-size:25pt}
+ h2{font-size:13.5pt;margin:10pt 0 3pt;padding-top:6pt;break-after:avoid}
+ h3{font-size:10.3pt;margin:7pt 0 1pt;break-after:avoid}
+ .tagline{font-size:11pt}
+ p{margin:2pt 0 5pt}
+ ul{margin:2pt 0 5pt}
+ li{margin:1pt 0}
+ nav{gap:16pt;margin-top:8pt;padding-top:6pt}
+ figure{margin:6pt 0;break-inside:avoid}
+ figcaption{font-size:8pt;margin-top:2pt}
+ .two,.three,.split{gap:9pt}
+ .box{padding:4pt 9pt;print-color-adjust:exact}
+ table{margin:4pt 0 6pt}
+ tr{break-inside:avoid}
+ .pair img{height:1.85in;object-fit:cover}
+ .three img{height:1.25in;object-fit:cover}
+ th,td{padding:2pt 4pt}
+ thead th,ol.refs{font-size:8.6pt}
+ figure.clip{width:34%;margin-left:auto;margin-right:auto}
+ figure.plot{width:74%;margin-left:auto;margin-right:auto}
+ .latency{grid-template-columns:1fr 1.25fr !important}
+}
+</style>
+<main>
+<header>
+<small>CS184 · Fall 2026 · Final report</small>
+<h1>SO-101 Simulator</h1>
+<p class="tagline">A real robot arm, mirrored in real time by a renderer written from scratch.</p>
+<p>Rachael Chen, Edward Song, Kevin Yamashita and Jacob Shahatit</p>
+<nav>
+<a href="https://docs.google.com/presentation/d/1Jy8ZgiC2bnmfEDffqRPU35p0T34G_XekwSBwJ-8MweU/edit?slide=id.p5#slide=id.p5">Slides</a>
+<a id="video-link" href="VIDEO_LINK_GOES_HERE">Video</a>
+<a href="https://github.com/Edward201323/CS184-Final-Project">Code</a>
+</nav>
+</header>
+
+<h2>Abstract</h2>
+<p>SO-101 Simulator is a real-time digital twin of the SO-101, an open-source robot arm with six servos. We 3D printed and assembled the arm, then wrote a simulator for it starting from an empty repository: move the physical arm by hand, and a rendered copy follows it on screen. The program reads all six servos 120 times a second, loads the arm's URDF description and STL meshes with its own loaders, places every link with its own forward kinematics, and draws the result with its own OpenGL renderer, which uses Cook-Torrance shading, a soft shadow map and analytic sky lighting. Beyond mirroring, it records motion and replays it at its original timing, solves inverse kinematics so the gripper can be dragged with the mouse, and keeps the on-screen arm from passing through the table. On a MacBook Pro it draws the 398,884-triangle scene at a median of 109 frames a second, reads the servos in 1.1 ms, and shows each reading about 5 ms after it was taken.</p>
+
+<figure class="clip">
+<video src="showcase.mp4" poster="showcase_poster.jpg" autoplay loop muted playsinline controls></video>
+<figcaption>Showcase clip: the simulator replaying a recorded motion. Every pixel is drawn by our renderer; the shadow is a 4096 x 4096 shadow map softened with 32 samples.</figcaption>
+</figure>
+
+<h2>Starting point</h2>
+<p>There was no starter code and no arm. The repository began empty, and the hardware began as printer filament, six servos and a control board.</p>
+<div class="split">
+<div class="box"><h3>What we did not write</h3>
+<ul>
+<li><a href="https://www.glfw.org/">GLFW</a>: the window and input</li>
+<li><a href="https://github.com/leethomason/tinyxml2">TinyXML2</a>: XML parsing</li>
+<li>OpenGL 4.1, and macOS's video encoder for saving clips</li>
+<li><a href="https://github.com/huggingface/lerobot">LeRobot</a>: the serial read of the servos, and their calibration</li>
+<li><a href="https://github.com/TheRobotStudio/SO-ARM100">TheRobotStudio's SO-ARM100</a>: the arm's open design, both the STL files we printed and the URDF and meshes we draw</li>
+</ul></div>
+<div class="box"><h3>What we built</h3>
+<ul>
+<li>The physical arm: printed, assembled and calibrated</li>
+<li>URDF and STL loaders, and forward kinematics</li>
+<li>The renderer: shading, shadows, sky, ground</li>
+<li>Inverse kinematics and the table limit</li>
+<li>The menu, drawn by our own UI code, with recording and replay</li>
+<li>Scripts that read, record and drive the arm, and 12 test suites</li>
+</ul></div>
+</div>
+
+<div class="two pair" style="margin-top:1.1rem">
+<figure><img src="arm_photo.jpg" alt="The assembled white SO-101 arm on a desk" width="800" height="1067"><figcaption>The arm we printed and assembled.</figcaption></figure>
+<figure><img src="render_hero.jpg" alt="The rendered SO-101 arm on its platform with a soft shadow" width="1280" height="800"><figcaption>The same arm in the simulator: the published URDF and meshes, loaded, posed and shaded by our code.</figcaption></figure>
+</div>
+
+<h2>Technical approach</h2>
+
+<h3>From servo to pixel</h3>
+<figure><img src="pipeline.png" alt="Pipeline: six servos, reader, local socket, kinematics, renderer" width="1500" height="300"><figcaption>The path of one reading. Blue boxes are code written for this project.</figcaption></figure>
+<p>A small Python script asks all six servos for their positions in one bus read, stamps the time just before asking, and sends the six angles as a UDP datagram to the simulator on the same machine. The simulator is a separate C++ program. Once a frame it takes everything waiting on the socket without ever waiting for more, and keeps the newest sample. Reading the motors therefore cannot hold up drawing: the two run at their own rates, which is what the proposal asked for.</p>
+<p>Each reading passes through a small table that maps measured values to the model's joint angles (an offset and a scale per joint), and then through forward kinematics: a link's transform is its parent's, times the joint's fixed origin from the URDF, times a rotation about the joint's axis. We wrote the URDF reader, the STL reader (binary and ASCII, with normals smoothed across gentle edges, since STL stores none per vertex) and the kinematics ourselves, with no robotics library, and checked them against an independent NumPy and SciPy version of the same chain.</p>
+
+<h3>The renderer</h3>
+<p>Each frame is two passes. The first draws depth from the light into a 4096 x 4096 shadow map [4]. The second draws the picture: an analytic sky, then every surface with the Cook-Torrance model [1], using the GGX distribution with Smith masking [2] and Schlick's Fresnel term [3]. Shadows are softened by percentage-closer filtering [5]: 32 depth comparisons spread on a spiral over a disc, with the disc turned by a different amount at every pixel [7] so that banding becomes fine grain. The result goes through an ACES filmic curve [6] and 4x multisampling.</p>
+<p>Where we departed from the references: image-based lighting normally needs prefiltered environment maps, but our sky is a simple gradient with two studio lights, so we evaluate it directly, sharp for glossy servos and blurred for rough printed plastic. The shadow blur is a fixed 6 mm, not a contact-hardening one. The ground's grid lines are drawn in the pixel shader from screen-space derivatives, so they stay thin at any distance.</p>
+
+<h3>Inverse kinematics and the table</h3>
+<p>Dragging the orange ball at the gripper asks the opposite question to forward kinematics: which joint angles put the tip there? We solve it by damped least squares on the Jacobian [8], taking the step J<sup>T</sup>(JJ<sup>T</sup> + &lambda;<sup>2</sup>I)<sup>-1</sup>e for the tip's error e. Four joints move a point with three coordinates, and we use the spare freedom to ease every joint toward the middle of its travel. A step is kept only if it leaves the tip no further from the target and every joint inside its limits. The method is local, so a drag can lead the arm into a joint limit; when the ball is released out of reach, the solver restarts from a spread of other arm shapes.</p>
+<p>The on-screen arm also cannot enter the platform. For each link we pick, once at startup, about 160 mesh points that stick out furthest in some direction. The first part of a solid to cross a plane is always such a point, so testing those against the table's height is enough, and a refused step is retried one joint at a time so the arm slides along the table.</p>
+
+<div class="three">
+<figure><img src="render_shadows.jpg" alt="Close view of the arm's base and its soft shadow" width="1400" height="875"><figcaption>Glossy servos, rough printed parts and a soft shadow.</figcaption></figure>
+<figure><img src="ik_ball.jpg" alt="The gripper following an orange ball, with joint sliders in the menu" width="1280" height="800"><figcaption>The gripper follows the dragged ball; the sliders show the solved angles.</figcaption></figure>
+<figure><img src="table_limit.jpg" alt="The arm stopped at the platform with the ball below it" width="1280" height="800"><figcaption>Pushed into the platform, the arm stops: "The table is in the way".</figcaption></figure>
+</div>
+
+<h3>Problems we met</h3>
+<ul>
+<li><b>The power supply.</b> Our 5 V supply reads 4.8 V idle and fell as low as 1.6 V under load; the servos cut out below 4.0 V and let go of the arm. A stronger supply is the real fix. In software, the code that drives the arm waits for a slow joint, retries on the way back to rest, and shows the live voltage.</li>
+<li><b>The model did not match the arm.</b> With the published zero positions the model's gripper sat 27 mm under the table at rest. We photographed the arm from the side, drew the model from the same viewpoint, and fitted joint offsets until the two agreed.</li>
+<li><b>The wrong model, and a broken toolchain.</b> The first URDF we tried was the leader arm with a handle; ours has the jaw gripper. Every LeRobot command-line tool crashed on Python 3.14, so we call its classes from our own scripts.</li>
+<li><b>Frame pacing.</b> The buffer swap does not reliably wait for the screen on macOS, so the frame loop paces itself with a timer.</li>
+<li><b>Bugs found by tests.</b> The test suites caught four real bugs, including a path that could have force-stopped a script while it was holding the real arm up.</li>
+</ul>
+
+<h3>Lessons</h3>
+<ul>
+<li>Hardware fails in ways a renderer never does. Most of our safety code exists because of one weak power supply.</li>
+<li>A digital twin is only as good as its calibration; the kinematics were exact long before the picture matched the arm.</li>
+<li>Keeping the motor reader and the renderer in separate programs made each simple to test and neither able to stall the other.</li>
+</ul>
+
+<h2>Results</h2>
+<div class="two" style="grid-template-columns:1.25fr 1fr;align-items:center">
+<div>
+<p>All five core goals of our proposal are built: live mirroring, our own loaders and kinematics, our own renderer, record and replay, and measured performance. Inverse kinematics, the table limit, the menu and driving the real arm from recordings were not in the proposal. The stretch goals (a physics mode, a ghost overlay and virtual grasping) were not built.</p>
+<p>The numbers below were taken on a MacBook Pro (Apple M5 Pro, 24 GB, macOS 26.5.1), with the window at 1280 x 800 points, drawn at 2560 x 1600 pixels on the built-in 120 Hz display for the frame-rate runs, and with full shading, shadows and 4x multisampling. Other applications were in use and the simulator's window was not frontmost during the runs.</p>
+</div>
+<figure><img src="menu_replay.jpg" alt="The simulator window replaying a recording, with its menu" width="1280" height="800"><figcaption>The whole window: a recording replaying, with pause, speed, loop and seek.</figcaption></figure>
+</div>
+
+<table>
+<thead><tr><th>Measure</th><th>Result</th><th>How it was measured</th></tr></thead>
+<tbody>
+<tr><td>Frame rate</td><td>109 fps median</td><td>Three 46-second replays of the same recording, every frame logged: median 9.19 ms in each, 95th percentile 9.3 to 10.9 ms, 1 to 2% of frames slower than 60 fps. Target: 60</td></tr>
+<tr><td>Servo read</td><td>1.1 ms median</td><td>One read of all six servos; 95th percentile 1.25 ms, longest 3.9 ms in a session of 3,540 reads</td></tr>
+<tr><td>Sample rate</td><td>120.0 per second</td><td>No failed read in that session</td></tr>
+<tr><td>Reading to frame</td><td>5.4 ms median</td><td>From just before the servo read to the frame that draws it; 95th percentile 9.2 ms, longest 10.8 ms</td></tr>
+<tr><td>Forward kinematics</td><td>5.0e-10 m</td><td>Largest difference from the NumPy and SciPy version, every link, five poses</td></tr>
+<tr><td>Inverse kinematics</td><td>99.9% reached</td><td>1,000 random reachable targets, with restarts (67.7% without). Following a moving target: within 1 mm throughout in 97.9% of 1,000 trials. No joint limit broken</td></tr>
+</tbody>
+</table>
+<figure class="plot"><img src="frame_times.png" alt="Frame time over a 46 second session and its histogram" width="1500" height="491"><figcaption>Frame times over one replay. The loop's timer aims at 120 fps and overshoots by about 0.9 ms a frame, which is why the median is 109 and not 120. The program's own work is about 0.5 ms a frame.</figcaption></figure>
+
+<div class="two latency" style="grid-template-columns:1.25fr 1fr;align-items:center">
+<figure><img src="latency.png" alt="Histograms of servo read time, sample age and per-frame work" width="1500" height="1240"><figcaption>Where the time goes inside the computer while following the real arm.</figcaption></figure>
+<div>
+<p><b>Which stage limits the delay?</b> Not the motors. A read takes about 1 ms, and our code about 0.5 ms a frame. The age of a reading is spread evenly from 1 to 10 ms because readings and frames are not synchronized: a reading simply waits for the next frame.</p>
+<p><b>What we did not measure.</b> The delay from the arm moving to light leaving the screen needs a high-speed camera and is not in the table. By eye, the rendered arm moves with the real one and no delay is visible. The cost of shadows alone is also unmeasured, because the renderer has no switch to turn them off. And the model's fit to the real arm rests on a single photo of one pose.</p>
+</div>
+</div>
+
+<h2>References</h2>
+<ol class="refs">
+<li>R. L. Cook and K. E. Torrance. A Reflectance Model for Computer Graphics. <i>ACM Transactions on Graphics</i> 1(1), 1982.</li>
+<li>B. Walter, S. R. Marschner, H. Li and K. E. Torrance. Microfacet Models for Refraction through Rough Surfaces. <i>Eurographics Symposium on Rendering</i>, 2007.</li>
+<li>C. Schlick. An Inexpensive BRDF Model for Physically-based Rendering. <i>Computer Graphics Forum</i> 13(3), 1994.</li>
+<li>L. Williams. Casting Curved Shadows on Curved Surfaces. <i>SIGGRAPH</i>, 1978.</li>
+<li>W. T. Reeves, D. H. Salesin and R. L. Cook. Rendering Antialiased Shadows with Depth Maps. <i>SIGGRAPH</i>, 1987.</li>
+<li>K. Narkowicz. ACES Filmic Tone Mapping Curve. 2015.</li>
+<li>J. Jimenez. Next Generation Post Processing in Call of Duty: Advanced Warfare (interleaved gradient noise). <i>SIGGRAPH courses</i>, 2014.</li>
+<li>S. R. Buss. Introduction to Inverse Kinematics with Jacobian Transpose, Pseudoinverse and Damped Least Squares Methods. 2004.</li>
+<li>TheRobotStudio. <a href="https://github.com/TheRobotStudio/SO-ARM100">SO-ARM100</a>: the SO-101 arm's design, URDF and meshes (Apache 2.0).</li>
+<li>Hugging Face. <a href="https://github.com/huggingface/lerobot">LeRobot</a>. Used for the servo bus read and calibration.</li>
+</ol>
+
+<h2>Contributions</h2>
+<ul>
+<li><b>Edward Song:</b> 3D printed the arm's parts and sourced its materials, and built the arm with Rachael. Led the robot side of the code: reading and driving the servos, calibration, the kinematics, and in particular inverse kinematics and the table limit. Worked on the renderer with Rachael and Kevin.</li>
+<li><b>Rachael Chen:</b> built the physical arm with Edward. On the code, worked with Edward and Kevin on the graphics side of the simulator: the renderer's Cook-Torrance shading, the shadow map and the filtering that softens it, the sky lighting and the ground.</li>
+<li><b>Kevin Yamashita:</b> worked with Edward and Rachael on the graphics side of the simulator: the renderer's Cook-Torrance shading of the servos and printed parts, the 4096 x 4096 shadow map and the filtering that softens it, the analytic sky lighting and the ground grid.</li>
+<li><b>Jacob Shahatit:</b></li>
+</ul>
+<p><b>AI tools.</b> We set out to write the code ourselves, and relied on Claude, Anthropic's coding assistant, to learn how to do most of it: it helped us plan each part, suggested ways of implementing it, and helped with syntax and with writing and debugging the code. We built the physical arm, and ran and checked everything on it.</p>
+</main>
+</html>
