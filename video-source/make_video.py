@@ -1,9 +1,9 @@
 """Cut the final video from the clips in this folder.
 
-    python submission-videos/make_video.py             # no words on the picture
-    python submission-videos/make_video.py --captions  # each line written under its picture
+    python video-source/make_video.py             # no words on the picture
+    python video-source/make_video.py --captions  # each line written under its picture
 
-It writes videos/final_video.mp4 (1920 x 1080, 1:40) from:
+It writes submission-videos/final_video.mp4 (1920 x 1080, 1:40) from:
 
   the pictures and clips in this folder, named by where they go
   footage/0.10-0.37.mp4             the real arm beside the simulator, made by make_side_by_side.py
@@ -27,7 +27,7 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent / "videos" / "final_video.mp4"
+OUT = HERE.parent / "submission-videos" / "final_video.mp4"
 FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 W, H, FPS = 1920, 1080, 30
 DARK = "0x18222D"
@@ -168,7 +168,7 @@ def main() -> None:
     # 0:10-0:37  the real arm and the simulator side by side: the motors playing a recording, then moved by hand
     shot = first("footage/0.10-0.37.*")
     if not shot:
-        raise SystemExit("footage/0.10-0.37.mp4 is missing. Make it with: python submission-videos/make_side_by_side.py")
+        raise SystemExit("footage/0.10-0.37.mp4 is missing. Make it with: python video-source/make_side_by_side.py")
     fill(shot, 0, 27, part("side_by_side"))
 
     # 0:37-0:51  how it works
@@ -247,7 +247,7 @@ def main() -> None:
     shutil.rmtree(work, ignore_errors=True)
     print(f"Wrote {out}")
     if missing:
-        print("Still missing (put each file in submission-videos/ under that name and run this again; the video is silent where a voice is missing):")
+        print("Still missing (put each file in video-source/ under that name and run this again; the video is silent where a voice is missing):")
         for item in missing:
             print("  " + item)
 

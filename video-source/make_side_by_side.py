@@ -1,6 +1,6 @@
 """Make footage/0.10-0.37.mp4: the real arm beside the simulator, for 0:10 to 0:37 of the video.
 
-    python submission-videos/make_side_by_side.py
+    python video-source/make_side_by_side.py
 
   0:10-0:25  left: the phone clip of the motors playing the "showcase" recording
              right: the simulator's own recording of the same take, showing where the real arm is

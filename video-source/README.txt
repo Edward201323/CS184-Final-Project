@@ -4,8 +4,8 @@ presentation". Last reorganized Dec 6, 2026. This folder is tracked by git so th
 
 TO MAKE THE VIDEO
 
-  python submission-videos/make_side_by_side.py   # only if a source clip or its timing changed
-  python submission-videos/make_video.py          # writes videos/final_video.mp4
+  python video-source/make_side_by_side.py   # only if a source clip or its timing changed
+  python video-source/make_video.py          # writes submission-videos/final_video.mp4
 
 The video has no words on the picture. Add --captions to the second command to write each line
 under its picture.
