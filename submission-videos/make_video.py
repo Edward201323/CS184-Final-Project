@@ -1,19 +1,19 @@
 """Cut the final video from the clips in this folder.
 
-    python submission-videos/make_video.py                # draft with captions
-    python submission-videos/make_video.py --no-captions  # once the voices are in
+    python submission-videos/make_video.py             # no words on the picture
+    python submission-videos/make_video.py --captions  # each line written under its picture
 
-It writes videos/final_video.mp4 (1920 x 1080, 1:27). Anything missing gets a
-stand-in with a red "STAND-IN" tag, so a draft can always be made:
+It writes videos/final_video.mp4 (1920 x 1080, 1:40) from:
 
-  footage/0.00-0.27.mov (or .mp4)   27 seconds, the real arm and the simulator side by side:
-                                    first moved by hand with the screen following (to 0:12),
-                                    then the simulator playing "showcase" on the real arm
-  footage/1.17-1.27.jpg             a level side photo of the real arm at rest (optional)
-  voice/0.00.m4a, voice/0.12.m4a, voice/0.27.m4a, voice/0.39.m4a,
-  voice/0.52.m4a, voice/1.02.m4a, voice/1.17.m4a
+  the pictures and clips in this folder, named by where they go
+  footage/0.10-0.37.mp4             the real arm beside the simulator, made by make_side_by_side.py
+  footage/1.28-1.40.jpg             a level side photo of the real arm at rest (optional)
+  voice/0.00.m4a, voice/0.10.m4a, voice/0.25.m4a, voice/0.37.m4a,
+  voice/0.51.m4a, voice/1.05.m4a, voice/1.15.m4a, voice/1.28.m4a
                                     each speaker's line, named by when it starts
                                     (.m4a, .mp3, .wav, .mov and .mp4 all work)
+
+A voice that is missing is left silent and listed at the end.
 
 Needs ffmpeg and Pillow. Nothing here touches the simulator or the arm.
 """
@@ -36,16 +36,17 @@ PLAIN = "/System/Library/Fonts/Supplemental/Arial.ttf"
 
 # The script, from the Google Doc: when each line starts, how long it has, who says it.
 LINES = [
-    (0, 12, "Rachael", "Hi! This is our SO-101 robot arm, and that's its twin on screen. Move the real one, and the other one follows in real time."),
-    (12, 15, "Edward", "It works both ways: here the simulator is playing a recording on the real arm. We started with an empty repo and no robot, 3D printed the arm, and wrote everything past the window, XML parsing and motor reads ourselves."),
-    (27, 12, "Kevin", "So how does it work? Our loader reads the arm's open URDF and meshes, then our forward kinematics turns six joint angles into where each link goes."),
-    (39, 13, "Jacob", "Those angles come in 120 times a second over a local socket, so drawing never waits on the motors. Then the renderer adds physically based shading, soft shadows, and sky lighting."),
-    (52, 10, "Edward", "Or just drag this ball, and inverse kinematics works out the joints. And no, the on-screen arm can't go through the table."),
-    (62, 15, "Kevin", "Now the numbers. Reading all six servos takes about a millisecond. We draw at 109 frames a second, and each reading is drawn about 5 milliseconds after it's taken, so there's no visible delay. And our forward kinematics matches a reference to under a nanometer."),
-    (77, 10, "Jacob", "The hardest part was the hardware: a weak power supply, and a model fitted from one photo. But graphics is more fun when you can touch it."),
+    (0, 10, "Rachael", "Hi! This is our SO-101 simulator. Every frame of this robot arm is drawn in real time by a renderer we wrote from scratch."),
+    (10, 15, "Edward", "And it has a real twin, which we 3D printed. Here the simulator plays a recording on the real arm, while the screen tracks where the arm actually is."),
+    (25, 12, "Rachael", "It works the other way too. Move the real arm by hand, and the simulator follows it live, with no delay you can see."),
+    (37, 14, "Kevin", "We started from an empty repo and no robot. Our loader reads the arm's open URDF and meshes, and our forward kinematics turns six joint angles into link positions."),
+    (51, 14, "Jacob", "The angles arrive 120 times a second over a local socket, so drawing never waits on the motors. The renderer adds physically based shading, soft shadows and sky lighting."),
+    (65, 10, "Edward", "Or drag this ball, and inverse kinematics works out the joints. And no, the arm can't go through the table."),
+    (75, 13, "Kevin", "The numbers: a servo read takes about a millisecond, and we draw at 109 frames a second. Our forward kinematics matches a reference to under a nanometer."),
+    (88, 12, "Jacob", "The hardest part was the hardware: a weak power supply and a model fitted from one photo. But graphics is more fun when you can touch it."),
 ]
-VOICE_NAMES = ["0.00", "0.12", "0.27", "0.39", "0.52", "1.02", "1.17"]
-TOTAL = 87
+VOICE_NAMES = ["0.00", "0.10", "0.25", "0.37", "0.51", "1.05", "1.15", "1.28"]
+TOTAL = 100
 
 
 def run(*args: str) -> None:
@@ -150,7 +151,7 @@ def chunks(text, most=13):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--no-captions", action="store_true", help="leave the words off the picture")
+    parser.add_argument("--captions", action="store_true", help="write each line under its picture")
     parser.add_argument("--out", default=str(OUT))
     args = parser.parse_args()
     work = pathlib.Path(tempfile.mkdtemp(prefix="so101-video-"))
@@ -160,50 +161,43 @@ def main() -> None:
         parts.append(work / f"{len(parts):02d}_{name}.mp4")
         return parts[-1]
 
-    spare = HERE / "spare_full_demo_view_only.mp4"
 
-    # 0:00-0:27  the real arm and the simulator side by side
-    shot = first("footage/0.00-0.27.*")
-    if shot:
-        fill(shot, 0, 27, part("side_by_side"))
-    else:
-        fill(spare, 8, 12, part("by_hand"), y=0.25)
-        fill(HERE / "0.12-0.27_stand_in_showcase_on_screen.mp4", 0, 15, part("showcase"), y=0.25)
-        stand_ins.append((0, 12, "STAND-IN: real arm moved by hand, beside the screen"))
-        stand_ins.append((12, 15, "STAND-IN: real arm playing showcase, beside the screen"))
-        missing.append("footage/0.00-0.27.mov   the real arm and the simulator side by side, 27 seconds")
+    # 0:00-0:10  the simulator alone: the arm unfolds and waves
+    fill(HERE / "0.00-0.10_a_wave_intro.mp4", 0.1, 10, part("wave"), y=0.68)
 
-    # 0:27-0:39  how it works
-    still(HERE / "0.27-0.39_diagram.png", 12, part("diagram"))
+    # 0:10-0:37  the real arm and the simulator side by side: the motors playing a recording, then moved by hand
+    shot = first("footage/0.10-0.37.*")
+    if not shot:
+        raise SystemExit("footage/0.10-0.37.mp4 is missing. Make it with: python submission-videos/make_side_by_side.py")
+    fill(shot, 0, 27, part("side_by_side"))
 
-    # 0:39-0:52  the reader and socket, then the renderer close up
-    still(HERE / "0.39-0.52_a_diagram_reader_and_socket.png", 5, part("diagram_highlight"))
-    fill(HERE / "0.39-0.52_b_closeup_materials_and_shadows.mp4", 4, 8, part("closeup"), y=0.8)
+    # 0:37-0:51  how it works
+    still(HERE / "0.37-0.51_diagram.png", 14, part("diagram"))
 
-    # 0:52-1:02  the gripper ball and the table
-    fit(HERE / "0.52-1.02_gripper_ball_then_table.mp4", 0, 10, part("ball"))
+    # 0:51-1:05  the reader and socket, then the renderer close up
+    still(HERE / "0.51-1.05_a_diagram_reader_and_socket.png", 5, part("diagram_highlight"))
+    fill(HERE / "0.51-1.05_b_closeup_materials_and_shadows.mp4", 4, 9, part("closeup"), y=0.8)
 
-    # 1:02-1:17  the numbers
-    if shot:
-        fill(shot, 3, 4, part("no_delay"))
-        still(HERE / "1.02-1.17_a_frame_time_plot.png", 5, part("plot"))
-        still(HERE / "1.02-1.17_b_numbers_card.png", 6, part("numbers"))
-    else:
-        still(HERE / "1.02-1.17_a_frame_time_plot.png", 7, part("plot"))
-        still(HERE / "1.02-1.17_b_numbers_card.png", 8, part("numbers"))
+    # 1:05-1:15  the gripper ball and the table
+    fit(HERE / "1.05-1.15_gripper_ball_then_table.mp4", 0, 10, part("ball"))
 
-    # 1:17-1:27  the arm at rest, then the names
-    render, side = HERE / "1.17-1.27_a_render_at_rest_home.jpg", first("footage/1.17-1.27.*")
+    # 1:15-1:28  the numbers: the plot, then the figures
+    still(HERE / "1.15-1.28_a_frame_time_plot.png", 6, part("plot"))
+    still(HERE / "1.15-1.28_b_numbers_card.png", 7, part("numbers"))
+
+    # 1:28-1:40  the arm at rest, then the names
+    render, side = HERE / "1.28-1.40_a_render_at_rest_home.jpg", first("footage/1.28-1.40.*")
     if side:
-        side_by_side(side, HERE / "1.17-1.27_a_render_at_rest_side.jpg", 5, part("rest"))
+        side_by_side(side, HERE / "1.28-1.40_a_render_at_rest_side.jpg", 6, part("rest"))
     else:
-        still(render, 5, part("rest"), cover=True, y=0.6)
-        missing.append("footage/1.17-1.27.jpg   a level side photo of the real arm at rest (optional: the render is shown alone)")
-    still(HERE / "1.17-1.27_b_names_card.png", 5, part("names"))
+        still(render, 6, part("rest"), cover=True, y=0.6)
+        missing.append("footage/1.28-1.40.jpg   a level side photo of the real arm at rest (optional: the render is shown alone)")
+    still(HERE / "1.28-1.40_b_names_card.png", 6, part("names"))
 
-    # The title (moved to the top of the frame, clear of the captions), the captions and the stand-in tags.
-    overlays = [(HERE / "0.00-0.27_title_overlay.png", 1.0, 9.0, -730)]
-    if not args.no_captions:
+    # The title, the captions if asked for, and the stand-in tags.
+    # With captions the title sits at the top, clear of them; without, at the bottom, clear of the arm.
+    overlays = [(HERE / "0.00-0.10_b_title_overlay.png", 0.8, 4.3, -730 if args.captions else 0)]
+    if args.captions:
         for start, seconds, speaker, text in LINES:
             pieces = chunks(text)
             words = sum(len(p.split()) for p in pieces)
@@ -253,7 +247,7 @@ def main() -> None:
     shutil.rmtree(work, ignore_errors=True)
     print(f"Wrote {out}")
     if missing:
-        print("Still missing (put each file in submission-videos/ under that name and run this again):")
+        print("Still missing (put each file in submission-videos/ under that name and run this again; the video is silent where a voice is missing):")
         for item in missing:
             print("  " + item)
 

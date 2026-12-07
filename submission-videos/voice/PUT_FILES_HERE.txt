@@ -1,1 +1,6 @@
-See README.txt in the folder above for the names to use.
+One file per line, named by when the line starts in the video:
+
+  0.00  Rachael    0.10  Edward    0.25  Rachael    0.37  Kevin
+  0.51  Jacob      1.05  Edward    1.15  Kevin      1.28  Jacob
+
+(0.00.m4a and so on; .mp3, .wav, .mov and .mp4 work too.) See README.txt in the folder above.
