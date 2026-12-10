@@ -11,7 +11,8 @@ What runs, in order:
 
     build                 cmake, for the simulator and its unit tests
     unit tests            simulator/build/simulator_tests: the loaders, the mathematics, forward and inverse
-                          kinematics, the socket, the PNG writer, the shapes and the child process
+                          kinematics, the arm against itself, the socket, the PNG writer, the shapes and the
+                          child process
     forward kinematics    simulator/check_fk.py: against the same chain worked out in NumPy and SciPy
     inverse kinematics    simulator --check-ik: random targets, followed and jumped to
     stream_angles         streamer/test_stream_angles.py: the sample format, replay, listen, the recorder's file

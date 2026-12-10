@@ -1,7 +1,8 @@
 // Unit tests for the simulator's own code that needs no window: the vector
 // and matrix helpers, the STL and URDF loaders, forward and inverse
-// kinematics, the joint map, the UDP receiver, the PNG writer, the meshes
-// made in code, and the class that runs the streamer's scripts.
+// kinematics, the check that keeps the arm out of itself, the joint map, the
+// UDP receiver, the PNG writer, the meshes made in code, and the class that
+// runs the streamer's scripts.
 //
 //     cmake --build simulator/build --target simulator_tests
 //     simulator/build/simulator_tests
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -41,6 +43,7 @@
 #include "math3d.h"
 #include "png.h"
 #include "process.h"
+#include "selfcollision.h"
 #include "shapes.h"
 #include "stl.h"
 #include "udp.h"
@@ -1385,6 +1388,351 @@ void testIk() {
     }
 }
 
+// ---------------------------------------------------------------- selfcollision.cpp
+
+std::vector<Vec3> cornersOf(const std::vector<Triangle>& triangles) {
+    std::vector<Vec3> corners;
+    for (const Triangle& t : triangles) corners.insert(corners.end(), t.begin(), t.end());
+    return corners;
+}
+
+// How far a point is from the surface of a box: negative inside it.
+double boxDistance(Vec3 p, Vec3 low, Vec3 high) {
+    const Vec3 middle = (low + high) * 0.5, half = (high - low) * 0.5;
+    const Vec3 q{std::fabs(p.x - middle.x) - half.x, std::fabs(p.y - middle.y) - half.y, std::fabs(p.z - middle.z) - half.z};
+    const Vec3 outside{std::max(q.x, 0.0), std::max(q.y, 0.0), std::max(q.z, 0.0)};
+    return length(outside) + std::min(std::max({q.x, q.y, q.z}), 0.0);
+}
+
+void testSelfCollision(const std::string& folder) {
+    std::string error;
+    const double cell = 0.001;
+
+    test("surfacePoints: a small triangle gives its corners, a large one points all over it");
+    {
+        const Triangle small{{Vec3{0, 0, 0}, Vec3{0.001, 0, 0}, Vec3{0, 0.001, 0}}};
+        std::vector<Vec3> points = surfacePoints(cornersOf({small}), 0.002);
+        CHECK(points.size() == 3);
+        for (const Vec3& corner : small) {
+            CHECK(std::count_if(points.begin(), points.end(), [&](const Vec3& p) { return length(p - corner) == 0; }) == 1);
+        }
+
+        const Triangle large{{Vec3{0.01, 0.02, 0.03}, Vec3{0.09, 0.03, 0.01}, Vec3{0.02, 0.08, 0.06}}};
+        const double spacing = 0.004;
+        points = surfacePoints(cornersOf({large}), spacing);
+        const Vec3 a = large[0], ab = large[1] - large[0], ac = large[2] - large[0], normal = normalize(cross(ab, ac));
+        for (const Vec3& p : points) {
+            CHECK(std::fabs(dot(p - a, normal)) < 1e-12);  // in the triangle's plane
+            // ... and inside its three sides: p = a + u ab + v ac, with u, v and 1 - u - v from 0 to 1.
+            const double u = dot(cross(p - a, ac), normal) / dot(cross(ab, ac), normal), v = dot(cross(ab, p - a), normal) / dot(cross(ab, ac), normal);
+            CHECK(u > -1e-9 && v > -1e-9 && u + v < 1 + 1e-9);
+        }
+        // Nowhere on it is further from a point than the spacing.
+        Random random(30);
+        double furthest = 0;
+        for (int trial = 0; trial < 2000; ++trial) {
+            double u = random.next(), v = random.next();
+            if (u + v > 1) u = 1 - u, v = 1 - v;
+            const Vec3 somewhere = a + ab * u + ac * v;
+            double nearest = 1e300;
+            for (const Vec3& p : points) nearest = std::min(nearest, length(p - somewhere));
+            furthest = std::max(furthest, nearest);
+        }
+        CHECK_MSG(furthest <= spacing, "a place " + number(furthest * 1000) + " mm from any point");
+        // Both triangles of a mesh are done, each on its own.
+        CHECK(surfacePoints(cornersOf({small, large}), spacing).size() == 3 + points.size());
+        CHECK(surfacePoints({}, spacing).empty());
+        CHECK(surfacePoints(cornersOf({large}), 0).empty());
+    }
+
+    test("distance field: a box, against the distance worked out exactly");
+    {
+        const Vec3 low{-0.0213, 0.0041, 0.0102}, high{0.0187, 0.0338, 0.0299};
+        const DistanceField field = makeDistanceField(cornersOf(boxTriangles(low, high)), cell);
+        CHECK(field.cell == cell && field.values.size() == static_cast<size_t>(field.nx) * field.ny * field.nz);
+        Random random(31);
+        double worst = 0;
+        for (int trial = 0; trial < 20000; ++trial) {
+            const Vec3 p{random.between(low.x - 0.003, high.x + 0.003), random.between(low.y - 0.003, high.y + 0.003), random.between(low.z - 0.003, high.z + 0.003)};
+            worst = std::max(worst, std::fabs(field.at(p) - boxDistance(p, low, high)));
+        }
+        CHECK_MSG(worst <= 1.5 * cell, "worst " + number(worst / cell) + " cells out");
+        // Solid all the way through: the middle is as deep as the box's thinnest half.
+        CHECK_NEAR(field.at((low + high) * 0.5), -(high.z - low.z) / 2, 1.5 * cell);
+    }
+
+    test("distance field: a ball, which is only a surface, is solid inside");
+    {
+        const double radius = 0.02;
+        const DistanceField field = makeDistanceField(cornersOf(ballTriangles(radius, 24, 48)), cell);
+        Random random(32);
+        double worst = 0;
+        for (int trial = 0; trial < 20000; ++trial) {
+            const Vec3 p = random.direction() * random.between(0, radius + 0.003);
+            worst = std::max(worst, std::fabs(field.at(p) - (length(p) - radius)));
+        }
+        CHECK_MSG(worst <= 1.5 * cell, "worst " + number(worst / cell) + " cells out");
+        CHECK_NEAR(field.at({0, 0, 0}), -radius, 1.5 * cell);
+    }
+
+    test("distance field: beyond its grid, never more than the true distance, and still growing");
+    {
+        const double radius = 0.02;
+        const DistanceField field = makeDistanceField(cornersOf(ballTriangles(radius, 24, 48)), cell);
+        Random random(33);
+        for (int trial = 0; trial < 2000; ++trial) {
+            const Vec3 way = random.direction();
+            const double far = random.between(radius + 0.01, 0.5);
+            const double here = field.at(way * far), further = field.at(way * (far + 0.01));
+            CHECK_MSG(here <= far - radius + 1.5 * cell, number(here) + " at " + number(far - radius) + " from the ball");
+            CHECK(here > 0.004 && further > here);
+        }
+        // Far away it is nearly the true distance.
+        CHECK_NEAR(field.at({0.5, 0, 0}), 0.5 - radius, 0.004);
+    }
+
+    test("distance field: a gap in the surface narrower than a cell does not let the outside in");
+    {
+        // A box whose lid is a little too small for it: a slit 0.3 mm wide all the way round.
+        const Vec3 low{-0.01, -0.01, -0.01}, high{0.01, 0.01, 0.01};
+        std::vector<Triangle> triangles = boxTriangles(low, high);
+        const auto onLid = [&](const Triangle& t) { return t[0].z == high.z && t[1].z == high.z && t[2].z == high.z; };
+        for (Triangle& t : triangles) {
+            if (!onLid(t)) continue;
+            for (Vec3& corner : t) corner.x *= 0.97, corner.y *= 0.97;
+        }
+        CHECK_NEAR(makeDistanceField(cornersOf(triangles), cell).at({0, 0, 0}), -0.01, 1.5 * cell);
+        // With the lid off altogether it is a cup: the outside reaches the middle.
+        triangles.erase(std::remove_if(triangles.begin(), triangles.end(), onLid), triangles.end());
+        CHECK(triangles.size() == 10);
+        CHECK(makeDistanceField(cornersOf(triangles), cell).at({0, 0, 0}) > 0.005);
+    }
+
+    test("distance field: nothing to make one from");
+    {
+        CHECK(makeDistanceField({}, cell).values.empty());
+        CHECK(makeDistanceField(cornersOf(boxTriangles({0, 0, 0}, {1, 1, 1})), 0).values.empty());
+        CHECK(makeDistanceField({}, cell).at({0, 0, 0}) > 1e6);  // nothing is near no solid
+    }
+
+    // Three links in a row: a block, a carrier that turns on it, and a second
+    // block that slides along the carrier. Both blocks are 4 cm cubes about
+    // their own origins; the carrier is a small cube 20 cm above them.
+    Robot blocks;
+    std::map<std::string, Mesh> blockMeshes;
+    blockMeshes["cube"] = meshOf(boxTriangles({-0.02, -0.02, -0.02}, {0.02, 0.02, 0.02}), folder);
+    blockMeshes["small"] = meshOf(boxTriangles({-0.005, -0.005, 0.195}, {0.005, 0.005, 0.205}), folder);
+    for (const char* name : {"block", "carrier", "slider"}) {
+        Link link;
+        link.name = name;
+        link.visuals.push_back(Visual{Mat4(), std::string(name) == "carrier" ? "small" : "cube", {0.7, 0.7, 0.7}, ""});
+        blocks.links.push_back(link);
+    }
+    blocks.root = 0;
+    {
+        Joint turn, slide;
+        turn.name = "turn", turn.type = JointType::Revolute, turn.parent = 0, turn.child = 1, turn.axis = {0, 0, 1};
+        slide.name = "slide", slide.type = JointType::Prismatic, slide.parent = 1, slide.child = 2, slide.axis = {1, 0, 0};
+        blocks.joints = {turn, slide};
+    }
+    auto blocksAt = [&](double turn, double slide) { return forwardKinematics(blocks, {turn, slide}); };
+
+    test("self collision: which links are compared");
+    {
+        SelfCollision self(blocks, blockMeshes);
+        CHECK(self.links() == std::vector<int>({0, 1, 2}));
+        CHECK(self.compared(0, 2) && self.compared(2, 0));
+        CHECK(!self.compared(0, 1) && !self.compared(1, 2));  // a joint between them
+        CHECK(!self.compared(0, 0) && !self.compared(0, 7));
+        // With a carrier as big as the blocks, it is right on the slider's block, and that is not looked at.
+        Robot close = blocks;
+        close.links[1].visuals[0].meshPath = "cube";
+        const SelfCollision::Nearest nearest = SelfCollision(close, blockMeshes).nearest(forwardKinematics(close, {0, 0.1}));
+        CHECK_NEAR(nearest.distance, SelfCollision::kFar, 0);  // the blocks are 6 cm apart: further than is looked for
+        CHECK_NEAR(SelfCollision(close, blockMeshes).nearest(forwardKinematics(close, {0, 0.1}), 1.0).distance, 0.06, 1.5 * cell);
+        // A link with no mesh has no solid.
+        Robot bare = blocks;
+        bare.links[1].visuals.clear();
+        CHECK(SelfCollision(bare, blockMeshes).links() == std::vector<int>({0, 2}));
+        CHECK(SelfCollision(blocks, {}).links().empty());
+        CHECK(SelfCollision(blocks, {}).nearest(blocksAt(0, 0)).linkA == -1);
+    }
+
+    test("self collision: two blocks face to face, apart and overlapping");
+    {
+        const SelfCollision self(blocks, blockMeshes);
+        double worst = 0;
+        for (double gap = -0.015; gap <= 0.0251; gap += 0.0005) {
+            const SelfCollision::Nearest nearest = self.nearest(blocksAt(0, 0.04 + gap));
+            worst = std::max(worst, std::fabs(nearest.distance - gap));
+            CHECK(std::min(nearest.linkA, nearest.linkB) == 0 && std::max(nearest.linkA, nearest.linkB) == 2);
+        }
+        CHECK_MSG(worst <= 1.5 * cell, "worst " + number(worst * 1000) + " mm out");
+        // Further apart than is looked for: clear by exactly that, and no two links named.
+        SelfCollision::Nearest nearest = self.nearest(blocksAt(0, 0.04 + 0.05));
+        CHECK(nearest.distance == SelfCollision::kFar && nearest.linkA == -1 && nearest.linkB == -1);
+        nearest = self.nearest(blocksAt(0, 0.04 + 0.01), 0.002);
+        CHECK(nearest.distance == 0.002 && nearest.linkA == -1);
+        // What is nearer than that comes out the same however far is looked.
+        for (double within : {0.002, 0.01, 1.0}) CHECK(self.nearest(blocksAt(0, 0.041), within).distance == self.nearest(blocksAt(0, 0.041)).distance);
+    }
+
+    test("self collision: an edge against a face, with the links turned");
+    {
+        // The carrier turned an eighth of a turn: the slider's block comes at the
+        // first block's upright edge face on, and is itself turned with the carrier.
+        const SelfCollision self(blocks, blockMeshes);
+        double worst = 0;
+        for (double gap = -0.008; gap <= 0.0201; gap += 0.0005) {
+            const double out = 0.02 * std::sqrt(2.0) + 0.02 + gap;
+            worst = std::max(worst, std::fabs(self.nearest(blocksAt(kPi / 4, out)).distance - gap));
+            // The same from the other side, and face to face a quarter of a turn round.
+            worst = std::max(worst, std::fabs(self.nearest(blocksAt(kPi / 4 + kPi, out)).distance - gap));
+            worst = std::max(worst, std::fabs(self.nearest(blocksAt(kPi / 2, 0.04 + gap)).distance - gap));
+        }
+        CHECK_MSG(worst <= 1.5 * cell, "worst " + number(worst * 1000) + " mm out");
+    }
+
+    test("self collision: links told not to be compared are not");
+    {
+        SelfCollision self(blocks, blockMeshes);
+        self.setCompared(0, 2, false);
+        CHECK(!self.compared(0, 2) && !self.compared(2, 0));
+        CHECK(self.nearest(blocksAt(0, 0.03)).linkA == -1);
+        self.setCompared(2, 0, true);
+        CHECK(self.compared(0, 2));
+        CHECK(self.nearest(blocksAt(0, 0.03)).distance < -0.008);
+        self.setCompared(0, 0, true);  // a link and itself: never
+        self.setCompared(0, 9, true);  // no such link
+        CHECK(!self.compared(0, 0) && !self.compared(0, 9));
+    }
+
+    test("self collision: a pose taken as one the arm can be in counts as clear, and its two links are let off that much everywhere");
+    {
+        SelfCollision self(blocks, blockMeshes);
+        const double clearance = 0.0015;
+        const double before = self.nearest(blocksAt(0, 0.037)).distance;  // 3 mm into each other
+        CHECK_NEAR(before, -0.003, 1.5 * cell);
+        self.forgive(blocksAt(0, 0.037), clearance);
+        CHECK_NEAR(self.nearest(blocksAt(0, 0.037)).distance, clearance + 0.0005, 1e-12);
+        const double let = clearance + 0.0005 - before;
+        for (double out : {0.030, 0.035, 0.040, 0.045}) {
+            SelfCollision fresh(blocks, blockMeshes);
+            CHECK_NEAR(self.nearest(blocksAt(0, out)).distance, fresh.nearest(blocksAt(0, out)).distance + let, 1e-12);
+        }
+        // Going further in than that pose is still going in.
+        CHECK(self.nearest(blocksAt(0, 0.034)).distance < 0);
+        // A pose that is clear already lets nothing off, and asking again starts afresh.
+        self.forgive(blocksAt(0, 0.06), clearance);
+        CHECK(self.nearest(blocksAt(0, 0.037)).distance == before);
+    }
+
+    // The real arm, with the joint map that matches it to what the streamer sends.
+    Robot robot;
+    JointMap maps[6];
+    std::map<std::string, Mesh> meshes;
+    test("self collision: setting up on the real arm");
+    CHECK_MSG(loadUrdf(TEST_URDF, robot, error), error);
+    for (int k = 0; k < 6; ++k) maps[k].joint = robot.findJoint(kStreamJoints[k]);
+    CHECK_MSG(loadJointMap(TEST_JOINT_MAP, kStreamJoints, maps, error), error);
+    for (const Link& link : robot.links) {
+        for (const Visual& visual : link.visuals) {
+            if (!meshes.count(visual.meshPath)) CHECK_MSG(loadStl(visual.meshPath, meshes[visual.meshPath], error), error);
+        }
+    }
+    SelfCollision self(robot, meshes);
+    // A pose as the streamer sends it (degrees here, and the gripper from 0 to 1), placed.
+    auto modelOf = [&](const std::array<double, 6>& pose) {
+        std::vector<double> values(robot.joints.size(), 0.0);
+        for (int k = 0; k < 6; ++k) values[maps[k].joint] = maps[k].offset + maps[k].scale * (k < 5 ? pose[k] * kDegrees : pose[k]);
+        return values;
+    };
+    auto placed = [&](const std::array<double, 6>& pose) { return forwardKinematics(robot, modelOf(pose)); };
+    const std::array<double, 6> rest{1.6, -93.3, 95.6, 78.7, 86.4, 0.13};    // folded, as the arm rests
+    const std::array<double, 6> lifted{1.6, -9.5, -48.7, 78.7, 86.4, 0.13};  // elbow opened, shoulder lifted
+    const std::array<double, 6> folded{1.6, -9.5, 97.4, 78.7, 86.4, 0.13};   // ... and the elbow folded right back: the gripper is in the base
+    const double clearance = 0.0015;
+    {
+        CHECK(self.links().size() == 7);  // every link but the gripper's frame, which has no mesh
+        int comparedPairs = 0;
+        for (int a : self.links()) {
+            for (int b : self.links()) comparedPairs += a < b && self.compared(a, b);
+        }
+        CHECK(comparedPairs == 21 - 6);
+        for (const Joint& joint : robot.joints) CHECK(!self.compared(joint.parent, joint.child));
+    }
+
+    test("self collision: the real arm at rest is clear once that pose is taken as one it can be in");
+    {
+        // The model is not the arm exactly: at rest it shows the gripper a few millimetres into the shoulder.
+        const double shown = self.nearest(placed(rest)).distance;
+        CHECK_MSG(shown > -0.006 && shown < clearance, number(shown * 1000) + " mm at rest");
+        self.forgive(placed(rest), clearance);
+        const double then = self.nearest(placed(rest)).distance;
+        CHECK_MSG(then >= clearance && then <= clearance + 0.0005 + 1e-12, number(then * 1000) + " mm at rest once let off");
+    }
+
+    test("self collision: the real arm's gripper folded into its base is found, and a pose in the open is clear");
+    {
+        const SelfCollision::Nearest open = self.nearest(placed(lifted)), shut = self.nearest(placed(folded));
+        CHECK_MSG(open.distance > 0.005, number(open.distance * 1000) + " mm");
+        CHECK_MSG(shut.distance < -0.005, number(shut.distance * 1000) + " mm");
+        const std::set<std::string> names{robot.links[shut.linkA].name, robot.links[shut.linkB].name};
+        CHECK(names == std::set<std::string>({"base_link", "gripper_link"}));
+    }
+
+    test("self collision: on the real arm, what is nearer than is looked for comes out the same however far is looked");
+    {
+        Random random(34);
+        int touching = 0;
+        const int poses = 400;
+        for (int trial = 0; trial < poses; ++trial) {
+            const std::array<double, 6> pose{random.between(-110, 110), random.between(-95, 95), random.between(-97, 97),
+                                             random.between(-103, 103), random.between(-180, 180), random.next()};
+            const std::vector<Mat4> world = placed(pose);
+            const SelfCollision::Nearest whole = self.nearest(world, 1.0);
+            if (whole.distance < 0) ++touching;
+            if (whole.linkA >= 0) CHECK(self.compared(whole.linkA, whole.linkB));
+            for (double within : {0.0, clearance, 0.01, SelfCollision::kFar}) {
+                const SelfCollision::Nearest nearest = self.nearest(world, within);
+                CHECK_MSG(std::fabs(nearest.distance - std::min(within, whole.distance)) <= 1e-12,
+                          "within " + number(within) + ": " + number(nearest.distance) + ", but " + number(whole.distance) + " looking further");
+            }
+        }
+        // Poses picked blindly do put the arm into itself now and then, and mostly do not.
+        CHECK_MSG(touching > poses / 50 && touching < poses / 2, std::to_string(touching) + " of " + std::to_string(poses));
+    }
+
+    test("self collision: the solver, given the arm itself to respect, stops at the base instead of going through it");
+    {
+        const int tip = linkNamed(robot, "gripper_frame_link");
+        std::vector<IkJoint> chain;
+        for (int k = 0; k < 4; ++k) chain.push_back({maps[k].joint, robot.joints[maps[k].joint].lower, robot.joints[maps[k].joint].upper});
+        const IkDepth depth = [&](const std::vector<double>& values) {
+            return clearance - self.nearest(forwardKinematics(robot, values), clearance).distance;
+        };
+        const std::vector<double> start = modelOf(lifted);
+        const Vec3 from = positionOf(forwardKinematics(robot, start)[tip]), into{0.0, 0.0, 0.03};  // the middle of the base
+        CHECK(depth(start) <= 0);
+        // The target goes from the gripper into the base as a dragged ball would, a little a frame.
+        std::vector<double> values = start, free = start;
+        double deepest = -1e300, miss = 0;
+        for (int frame = 0; frame < 400; ++frame) {
+            const Vec3 target = from + (into - from) * std::min(1.0, frame / 300.0);
+            miss = solveIk(robot, values, chain, tip, target, 20, depth);
+            deepest = std::max(deepest, depth(values));
+            solveIk(robot, free, chain, tip, target, 20);
+        }
+        CHECK_MSG(deepest <= 0, "the arm got " + number(deepest * 1000) + " mm nearer itself than it is allowed");
+        CHECK(self.nearest(forwardKinematics(robot, values)).distance >= clearance - 1e-12);
+        CHECK(miss > 0.02);  // short of the target, which is inside the base
+        CHECK(length(positionOf(forwardKinematics(robot, values)[tip]) - into) < length(from - into) / 2);  // but well on the way
+        // Left to itself, the solver takes the gripper straight into the base.
+        const double freeDistance = self.nearest(forwardKinematics(robot, free)).distance;
+        CHECK_MSG(freeDistance < -0.005, number(freeDistance * 1000) + " mm");
+    }
+}
+
 // ---------------------------------------------------------------- jointmap.cpp
 
 void testJointMap(const std::string& folder) {
@@ -2144,6 +2492,7 @@ int main() {
     testUrdf(scratch);
     testKinematics(scratch);
     testIk();
+    testSelfCollision(scratch);
     testJointMap(scratch);
     testUdp();
     testPng(scratch);

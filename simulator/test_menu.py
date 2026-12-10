@@ -653,6 +653,7 @@ def record_with_sliders(c, root, port):
       dragged["led_pose"])
     for name in ("live", "elbow_moving", "elbow_there", "two_more", "dragging", "dragged", "pushed_down"):
         c(f"{name}: the arm on screen is not in the table", number(run[name], "arm_depth") <= 2e-4, f"{number(run[name], 'arm_depth') * 1000:.2f} mm")
+        c(f"{name}: ... nor in itself", number(run[name], "self_depth") <= 0, f"{number(run[name], 'self_depth') * 1000:.2f} mm")
     finishing = run["finishing"]
     c("Space begins the stop: it is finishing", (finishing["finishing"], finishing["source"]) == ("1", "Compose"), (finishing["finishing"], finishing["source"]))
     c("... the message box says the arm goes back to rest first", finishing["status"] == "Finishing take-01: the arm on screen goes back to rest, then it is saved.",
@@ -673,10 +674,12 @@ def record_with_sliders(c, root, port):
     c("it holds real motion", furthest > 60, f"{furthest:.0f} degrees from rest at most")
     checked = subprocess.run([str(SIMULATOR), "--check-table", str(path)], capture_output=True, text=True)
     c("the whole file keeps the arm out of the table", checked.returncode == 0 and "stays clear of the table" in checked.stdout, checked.stdout.strip().split(": ")[-1])
+    checked = subprocess.run([str(SIMULATOR), "--check-self", str(path)], capture_output=True, text=True)
+    c("... and out of itself", checked.returncode == 0 and "stays clear of itself" in checked.stdout, checked.stdout.strip().split(": ")[-1])
 
 
 def pose_on_screen(c, root, port):
-    """Edit servos / move gripper with the real arm unticked: the sliders, the ball, the table, Done."""
+    """Edit servos / move gripper with the real arm unticked: the sliders, the ball, the table, the arm itself, Done."""
     folder = make_folder(root, "pose", {"wave": wave(4)})
     run = simulate(folder, port, [
         "click-on Move the real arm", "state unticked", "click-on Edit servos / move gripper", "wait 1.5", "state on",
@@ -684,6 +687,8 @@ def pose_on_screen(c, root, port):
         "slide Shoulder lift 0.9", "wait 0.25", "state refused_at_once", "wait 0.7", "state refused",
         # Open the elbow first and it is free to lift.
         "slide Elbow 0.25", "wait 5.0", "state opened", "slide Shoulder lift 0.45", "wait 3.5", "state lifted",
+        # Folding the elbow right back from there would put the gripper through the arm's own base: stopped on the way.
+        "slide Elbow 1", "wait 3.6", "state folded_at_once", "wait 1.5", "state folded", "slide Elbow 0.25", "wait 4.0", "state reopened",
         "slide Shoulder pan 0.2", "slide Wrist flex 0.6", "wait 3.5", "state panned",
         # The ball: a small drag it can follow, one into the table, one far out of reach.
         "dragball 50 -40", "wait 3.0", "state followed",
@@ -702,6 +707,7 @@ def pose_on_screen(c, root, port):
       on["controls"] == "Servos|Shoulder pan|Shoulder lift|Elbow|Wrist flex|Wrist roll|Gripper|Gripper target|Done|" + VIEWS, on["controls"])
     c("the pretend arm is at rest and the ball at its gripper", max(abs(a - b) for a, b in zip(numbers(on, "led_pose"), REST)) < 1e-4 and on["ik_shown"] == "1", on["led_pose"])
     c("the arm at rest is just clear of the table", -0.01 < number(on, "arm_depth") <= 0, f"{number(on, 'arm_depth') * 1000:.2f} mm")
+    c("... and counts as clear of itself, whatever the model shows there", -0.01 < number(on, "self_depth") <= -0.0015, f"{number(on, 'self_depth') * 1000:.2f} mm")
 
     refused = run["refused"]
     c("the table says no, over the view", run["refused_at_once"]["toast"] == "The table is in the way", run["refused_at_once"]["toast"])
@@ -711,6 +717,15 @@ def pose_on_screen(c, root, port):
     low, high = numbers(on, "slider_low"), numbers(on, "slider_high")
     c.near("with the elbow opened first", numbers(run["opened"], "led_pose")[ELBOW], low[ELBOW] + 0.25 * (high[ELBOW] - low[ELBOW]), 1e-6)
     c.near("... the shoulder is free to lift", numbers(run["lifted"], "led_pose")[LIFT], low[LIFT] + 0.45 * (high[LIFT] - low[LIFT]), 1e-6)
+    folded = run["folded"]
+    c("the arm says no to going into itself, over the view", run["folded_at_once"]["toast"] == "The arm is in its own way", run["folded_at_once"]["toast"])
+    c("the elbow stops part of the way, short of where its slider was put",
+      math.radians(40) < numbers(folded, "led_pose")[ELBOW] < high[ELBOW] - math.radians(10), degrees(numbers(folded, "led_pose")[ELBOW]))
+    c("... with the gripper up against the base and not in it", -0.004 < number(folded, "self_depth") <= -0.001, f"{number(folded, 'self_depth') * 1000:.2f} mm")
+    c("its slider goes back to where the joint is", abs(numbers(folded, "slider_goal")[ELBOW] - numbers(folded, "led_pose")[ELBOW]) < 1e-9,
+      (folded["slider_goal"], folded["led_pose"]))
+    c("only the elbow moved", all(numbers(folded, "led_pose")[k] == numbers(run["lifted"], "led_pose")[k] for k in (PAN, LIFT, WRIST, ROLL, GRIPPER)), folded["led_pose"])
+    c.near("... and it opens again freely", numbers(run["reopened"], "led_pose")[ELBOW], low[ELBOW] + 0.25 * (high[ELBOW] - low[ELBOW]), 1e-6)
     panned = numbers(run["panned"], "led_pose")
     c.near("the shoulder pan follows its slider", panned[PAN], low[PAN] + 0.2 * (high[PAN] - low[PAN]), 1e-6)
     c.near("... and the wrist its own", panned[WRIST], low[WRIST] + 0.6 * (high[WRIST] - low[WRIST]), 1e-6)
@@ -728,8 +743,9 @@ def pose_on_screen(c, root, port):
     c("let go there, the ball goes back to the gripper", (let_go["ik_grabbed"], number(let_go, "ik_miss")) == ("0", 0.0), (let_go["ik_grabbed"], let_go["ik_miss"]))
     c("every joint stayed inside its slider's range throughout",
       all(l - 1e-9 <= v <= h + 1e-9 for name in run.states for v, l, h in zip(numbers(run[name], "led_pose"), low, high) if run[name]["have_ranges"] == "1"), "")
-    for name in ("refused", "opened", "lifted", "panned", "followed", "down_dragging", "down", "far_dragging", "far_let_go"):
+    for name in ("refused", "opened", "lifted", "folded_at_once", "folded", "reopened", "panned", "followed", "down_dragging", "down", "far_dragging", "far_let_go"):
         c(f"{name}: the arm on screen is not in the table", number(run[name], "arm_depth") <= 2e-4, f"{number(run[name], 'arm_depth') * 1000:.2f} mm")
+        c(f"{name}: ... nor in itself", number(run[name], "self_depth") <= 0, f"{number(run[name], 'self_depth') * 1000:.2f} mm")
     finishing = run["finishing"]
     c("Done sends it back to rest", (finishing["finishing"], finishing["status"], finishing["controls"]) == ("1", "Going back to rest...", VIEWS),
       (finishing["finishing"], finishing["status"]))
@@ -972,7 +988,7 @@ def command_line(c, root, port):
     done = subprocess.run([str(SIMULATOR), "--no-such-option"], capture_output=True, text=True)
     c("an option it does not know prints how to use it, as an error", done.returncode == 2 and done.stderr.startswith("Usage: simulator"), f"exit {done.returncode}")
     done = subprocess.run([str(SIMULATOR), "--help"], capture_output=True, text=True)
-    c("--help prints the same on standard output", done.stdout.startswith("Usage: simulator") and "--do" in done.stdout and "--check-table" in done.stdout, done.stdout[:40])
+    c("--help prints the same on standard output", done.stdout.startswith("Usage: simulator") and "--do" in done.stdout and "--check-table" in done.stdout and "--check-self" in done.stdout, done.stdout[:40])
     done = subprocess.run([str(SIMULATOR), "--urdf", str(folder / "none.urdf")], capture_output=True, text=True)
     c("a robot description that is not there is an error", done.returncode == 1 and done.stderr.strip(), f"exit {done.returncode}: {done.stderr.strip()[:80]}")
     bad_map = folder / "map.txt"
@@ -1099,7 +1115,7 @@ def video(c, root, port):
 
 
 def tools(c, root, port):
-    """The checks the simulator makes without a window: a recording against the table, and the solver."""
+    """The checks the simulator makes without a window: a recording against the table and against the arm itself, and the solver."""
     folder = make_folder(root, "tools", {"wave": wave(4)})
     demo = STREAMER / "recordings" / "demo.txt"
     if demo.exists():
@@ -1124,6 +1140,30 @@ def tools(c, root, port):
     empty.write_text("# so101-angles v1\n")
     done = subprocess.run([str(SIMULATOR), "--check-table", str(empty)], capture_output=True, text=True)
     c("... and so is one with no samples", done.returncode == 1 and "has no samples" in done.stderr, done.stderr.strip()[-40:])
+
+    if demo.exists():
+        done = subprocess.run([str(SIMULATOR), "--check-self", "demo"], capture_output=True, text=True)
+        c("--check-self finds the demonstration clear of itself", done.returncode == 0 and "stays clear of itself in all" in done.stdout, done.stdout.strip().split(": ")[-1])
+    # A recording that opens the arm out and then folds the elbow right back: the gripper goes through the base.
+    folding = folder / "folding.txt"
+    opened = list(REST)
+    opened[LIFT], opened[ELBOW] = math.radians(-9.5), math.radians(-48.7)
+    samples = [(1000 + n / 120, [a + (b - a) * n / 239 for a, b in zip(REST, opened)]) for n in range(240)]
+    for n in range(240):
+        pose = list(opened)
+        pose[ELBOW] = opened[ELBOW] + (math.radians(97) - opened[ELBOW]) * n / 239
+        samples.append((1002 + n / 120, pose))
+    write_recording(folding, samples)
+    done = subprocess.run([str(SIMULATOR), "--check-self", str(folding)], capture_output=True, text=True)
+    said = done.stdout.strip().split(": ")[-1]
+    c("--check-self finds one that goes into itself", done.returncode == 1 and "is in itself in" in said and "deepest" in said, said)
+    c("... and says which two parts", "base_link" in said and "gripper_link" in said, said)
+    deepest = float(said.split("deepest ")[1].split(" mm")[0])
+    c("... and by a believable amount", 3 < deepest < 40, f"{deepest} mm")
+    done = subprocess.run([str(SIMULATOR), "--check-table", str(folding)], capture_output=True, text=True)
+    c("... though it never touches the table", done.returncode == 0 and "stays clear of the table" in done.stdout, done.stdout.strip().split(": ")[-1])
+    done = subprocess.run([str(SIMULATOR), "--check-self", "no such recording"], capture_output=True, text=True)
+    c("--check-self on a recording that is not there is an error", done.returncode == 1 and "No recording at" in done.stderr, done.stderr.strip()[:80])
 
     done = subprocess.run([str(SIMULATOR), "--check-ik", "400"], capture_output=True, text=True)
     c("--check-ik passes its own bar", done.returncode == 0, done.stdout.strip()[-200:])

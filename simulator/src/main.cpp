@@ -26,6 +26,7 @@
 #include "png.h"
 #include "process.h"
 #include "renderer.h"
+#include "selfcollision.h"
 #include "shapes.h"
 #include "stl.h"
 #include "udp.h"
@@ -70,6 +71,7 @@ struct Options {
     bool dumpFk = false;
     int checkIk = 0;           // --check-ik N: try the inverse kinematics on N random poses and quit
     std::string checkTable;    // --check-table FILE: say whether a recording ever puts the arm into the table, and quit
+    std::string checkSelf;     // --check-self FILE: say whether a recording ever puts the arm into itself, and quit
 };
 
 const char* const kUsage =
@@ -124,6 +126,7 @@ const char* const kUsage =
     "  --dump-fk                print every link's transform for the pose and quit (no window)\n"
     "  --check-table FILE       say whether a recording ever puts the model of the arm into the table, and how\n"
     "                           far, and quit (no window). FILE is a recording's file, or its name\n"
+    "  --check-self FILE        the same, for one part of the arm going into another\n"
     "  --check-ik N             try the inverse kinematics on N random poses, say how close it gets, and quit\n"
     "                           (no window)\n"
     "  --urdf FILE              robot description to load\n"
@@ -152,6 +155,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.dumpFk = true;
         } else if (flag == "--check-table" && left >= 1) {
             options.checkTable = argv[++i];
+        } else if (flag == "--check-self" && left >= 1) {
+            options.checkSelf = argv[++i];
         } else if (flag == "--check-ik" && left >= 1) {
             options.checkIk = std::atoi(argv[++i]);
         } else if (flag == "--urdf" && left >= 1) {
@@ -524,8 +529,7 @@ int main(int argc, char** argv) {
     // the depth of its deepest point. Zero or less means it is clear. The arm
     // is kept a millimetre off the surface, so that it never looks sunk in.
     const double kClearance = 0.001;
-    auto depthOf = [&](const std::vector<double>& values) {
-        const std::vector<Mat4> placed = forwardKinematics(robot, values);
+    auto tableDepthAt = [&](const std::vector<Mat4>& placed) {
         double deepest = -1e300;
         for (const BodyPoints& part : body) {
             for (const Vec3& point : part.points) {
@@ -535,22 +539,38 @@ int main(int argc, char** argv) {
         }
         return deepest;
     };
+    // The same for the arm and itself: how far any link is into another one,
+    // in metres, with a millimetre and a half kept between them. Never less
+    // than zero: how far apart links are that are clear is not worked out.
+    SelfCollision self(robot, meshFiles);
+    const double kSelfClearance = 0.0015;
+    auto selfDepthAt = [&](const std::vector<Mat4>& placed) { return kSelfClearance - self.nearest(placed, kSelfClearance).distance; };
+    // How far into anything solid, the table or itself, a set of joint values puts the arm.
+    auto depthOf = [&](const std::vector<double>& values) {
+        const std::vector<Mat4> placed = forwardKinematics(robot, values);
+        return std::max(tableDepthAt(placed), selfDepthAt(placed));
+    };
 
     std::printf("Loaded %s: %zu links, %zu joints, %zu parts from %zu mesh files, %zu triangles.\n",
                 robot.name.c_str(), robot.links.size(), robot.joints.size(), parts, meshFiles.size(), triangles);
 
-    if (!options.checkTable.empty()) {
-        // Every pose of a recording, put through the model: is any part of the arm ever below the table?
-        std::string path = options.checkTable;
-        if (!std::filesystem::exists(path)) path = options.streamerDir + "/recordings/" + options.checkTable + ".txt";
+    if (!options.checkTable.empty() || !options.checkSelf.empty()) {
+        // Every pose of a recording, put through the model: is any part of the arm ever below the table,
+        // or (--check-self) inside another part of the arm?
+        const bool table = !options.checkTable.empty();
+        const std::string& asked = table ? options.checkTable : options.checkSelf;
+        const char* const what = table ? "the table" : "itself";
+        std::string path = asked;
+        if (!std::filesystem::exists(path)) path = options.streamerDir + "/recordings/" + asked + ".txt";
         std::ifstream file(path);
         if (!file) {
             std::fprintf(stderr, "No recording at %s\n", path.c_str());
             return 1;
         }
         std::string line;
-        long long samples = 0, inTable = 0;
+        long long samples = 0, inside = 0;
         double deepest = -1e300, deepestAt = 0, first = 0;
+        SelfCollision::Nearest deepestLinks;
         while (std::getline(file, line)) {
             if (line.empty() || line[0] == '#') continue;
             long long seq = 0;
@@ -562,21 +582,37 @@ int main(int argc, char** argv) {
             if (!samples) first = t;
             std::vector<double> values(robot.joints.size(), 0.0);
             for (int k = 0; k < 6; ++k) values[maps[k].joint] = maps[k].offset + maps[k].scale * pose[k];
-            const double depth = depthOf(values) - kClearance;  // against the surface itself
+            const std::vector<Mat4> placed = forwardKinematics(robot, values);
+            double depth = 0;  // against the surface itself
+            if (table) {
+                depth = tableDepthAt(placed) - kClearance;
+            } else {
+                // A recording starts with the arm at rest, a pose the real arm can be
+                // in: whatever the model shows there is the model's error, as in the menu.
+                if (!samples) self.forgive(placed, kSelfClearance);
+                const SelfCollision::Nearest nearest = self.nearest(placed);
+                depth = -nearest.distance;
+                if (depth > deepest) deepestLinks = nearest;
+            }
             if (depth > deepest) deepest = depth, deepestAt = t - first;
-            if (depth > 0) ++inTable;
+            if (depth > 0) ++inside;
             ++samples;
         }
         if (!samples) {
             std::fprintf(stderr, "%s has no samples.\n", path.c_str());
             return 1;
         }
+        // Which two parts, for the arm and itself.
+        std::string where;
+        if (!table && deepestLinks.linkA >= 0) {
+            where = ", " + robot.links[deepestLinks.linkA].name + " and " + robot.links[deepestLinks.linkB].name;
+        }
         if (deepest > 0) {
-            std::printf("%s: the arm is in the table in %lld of %lld samples, deepest %.1f mm at %.1f s.\n", path.c_str(), inTable,
-                        samples, deepest * 1000, deepestAt);
+            std::printf("%s: the arm is in %s in %lld of %lld samples, deepest %.1f mm at %.1f s%s.\n", path.c_str(), what, inside,
+                        samples, deepest * 1000, deepestAt, where.c_str());
         } else {
-            std::printf("%s: the arm stays clear of the table in all %lld samples; nearest %.1f mm at %.1f s.\n", path.c_str(),
-                        samples, -deepest * 1000, deepestAt);
+            std::printf("%s: the arm stays clear of %s in all %lld samples; nearest %.1f mm at %.1f s%s.\n", path.c_str(), what,
+                        samples, -deepest * 1000, deepestAt, where.c_str());
         }
         return deepest > 0 ? 1 : 0;
     }
@@ -907,14 +943,14 @@ int main(int argc, char** argv) {
     // The pretend arm (Edit servos on screen, Move the gripper, recording with
     // the sliders) is moved here, not by its script: each frame it takes one
     // gentle step towards the pose the sliders ask for, and a step that would
-    // put any part of it into the table is not taken. The script is sent the
+    // put any part of it into the table or into another part is not taken. The script is sent the
     // pose it has got to and shows and saves exactly that.
     double ledPose[6] = {}, ledSpeed[6] = {};  // where the pretend arm is and how fast each joint is going, in a sample's units
     double restPose[6] = {};                   // where it started, which is where it goes back to at the end
     bool ledReady = false;                     // the script has said where the arm starts
     bool quitSent = false;                     // the script has been told to finish
     double ledAt = 0, finishAskedAt = 0;
-    double stuckSince = -1;                    // when the table began to stop it altogether; -1 while it is moving or has nowhere to go
+    double stuckSince = -1;                    // when the table or the arm itself began to stop it altogether; -1 while it is moving or has nowhere to go
     const double kLedSpeed = 40, kLedAccel = 60, kGripperDegrees = 122;  // as SLIDER_SPEED and SLIDER_ACCEL in record_sliders.py
     auto asModel = [&](const double pose[6]) {
         std::vector<double> values(robot.joints.size(), 0.0);
@@ -1155,7 +1191,9 @@ int main(int argc, char** argv) {
         glfwGetWindowSize(window, &w, &h);
         if (ikShown) toView(ikTarget, menuShown ? w - kPanelWidth : w, h, ballX, ballY, depth);
         out << "ik_ball_at=" << ballX << " " << ballY << "\n";
-        out << "arm_depth=" << depthOf(jointValues) - kClearance << "\n";  // how far the arm on screen is into the table; negative is clear
+        const std::vector<Mat4> placed = forwardKinematics(robot, jointValues);
+        out << "arm_depth=" << tableDepthAt(placed) - kClearance << "\n";  // how far the arm on screen is into the table; negative is clear
+        out << "self_depth=" << -self.nearest(placed).distance << "\n";    // ... and into itself
         out << "supply_now=" << liveVolts << "\nsupply_lowest=" << lowestVolts << "\n";
         out << "motors_on=" << motorsOn() << "\nasked_to_finish=" << askedToFinish << "\nback_at_rest=" << backAtRest << "\n";
         out << "eye=" << scene.eye.x << " " << scene.eye.y << " " << scene.eye.z << "\n";
@@ -1498,10 +1536,10 @@ int main(int argc, char** argv) {
                 nextSpeed[k] = speed;
                 moves = moves || next[k] != ledPose[k];
             }
-            bool blocked = false;
+            bool blocked = false, byItself = false;  // a joint was stopped, and by the arm itself, not the table
             if (moves) {
-                // Not into the table. A step is fine if it leaves the arm clear of it, or
-                // no deeper in than it was, so an arm that starts in it can always come out.
+                // Not into the table, and not into itself. A step is fine if it leaves the arm
+                // clear, or no deeper in than it was, so an arm that starts in can always come out.
                 const double depthNow = depthOf(asModel(ledPose));
                 auto fine = [&](const double pose[6]) {
                     const double depthThen = depthOf(asModel(pose));
@@ -1516,7 +1554,10 @@ int main(int argc, char** argv) {
                     for (int k = 0; k < 6; ++k) {
                         if (next[k] == ledPose[k]) continue;
                         kept[k] = next[k];
-                        if (!fine(kept)) kept[k] = ledPose[k], nextSpeed[k] = 0, blocked = true;
+                        if (fine(kept)) continue;
+                        const std::vector<Mat4> refused = forwardKinematics(robot, asModel(kept));
+                        if (!blocked) byItself = selfDepthAt(refused) > std::max(tableDepthAt(refused), 0.0);  // the first joint stopped says which
+                        kept[k] = ledPose[k], nextSpeed[k] = 0, blocked = true;
                     }
                     std::copy(kept, kept + 6, next);
                 }
@@ -1538,10 +1579,10 @@ int main(int argc, char** argv) {
                 stuckSince = -1;
             }
             if (blocked && !finishing) {
-                toast = "The table is in the way";
+                toast = byItself ? "The arm is in its own way" : "The table is in the way";
                 toastUntil = frameStart + 1.2;
             }
-            // Stopped by the table for a while with no joint able to move: give
+            // Stopped by the table or by itself for a while with no joint able to move: give
             // up on that pose. The sliders go back to where the arm is.
             const bool stuck = stuckSince >= 0 && frameStart - stuckSince > 0.4;
             if (stuck && !finishing && !ikGrabbed) {
@@ -1612,6 +1653,8 @@ int main(int argc, char** argv) {
                     std::copy(sliderGoal, sliderGoal + 6, ledPose);
                     std::copy(sliderGoal, sliderGoal + 6, restPose);
                     std::fill(ledSpeed, ledSpeed + 6, 0.0);
+                    // An arm can be in the pose it starts in, whatever the model makes of it.
+                    self.forgive(forwardKinematics(robot, asModel(sliderGoal)), kSelfClearance);
                     ledReady = true;
                     return;
                 }

@@ -63,7 +63,7 @@ a recording plays a bar along the bottom shows how far through it is.
 | Click | What happens |
 | --- | --- |
 | **Live arm** | The on-screen arm follows the real one: move a joint by hand and it moves with you. Read-only; the arm stays free |
-| **Edit servos / move gripper** | One way to pose the arm, by its joints or by its gripper. It shows a slider per joint, and an orange ball at the gripper's tip. Drag a slider to turn that joint. Or drag the ball in the 3D view and the arm works out its own joint angles to keep the gripper on it (inverse kinematics), with the sliders showing them; scroll while dragging to push the ball away or pull it nearer, and use the Front, Side and Top views to move it straight. The ball turns red, and the panel says how far short the gripper is, while it is somewhere the arm cannot reach. With **Move the real arm** ticked under the button (the default), it first switches the real arm's motors on, and both the sliders and the ball drive the real arm, at no more than 40 degrees a second; **Done** folds the arm away and switches the motors off. Unticked, they only pose the arm on screen, the real arm is not touched, and the arm on screen is kept out of the table |
+| **Edit servos / move gripper** | One way to pose the arm, by its joints or by its gripper. It shows a slider per joint, and an orange ball at the gripper's tip. Drag a slider to turn that joint. Or drag the ball in the 3D view and the arm works out its own joint angles to keep the gripper on it (inverse kinematics), with the sliders showing them; scroll while dragging to push the ball away or pull it nearer, and use the Front, Side and Top views to move it straight. The ball turns red, and the panel says how far short the gripper is, while it is somewhere the arm cannot reach. With **Move the real arm** ticked under the button (the default), it first switches the real arm's motors on, and both the sliders and the ball drive the real arm, at no more than 40 degrees a second; **Done** folds the arm away and switches the motors off. Unticked, they only pose the arm on screen, the real arm is not touched, and the arm on screen is kept out of the table and out of itself |
 | **+ New recording** | Opens a page with a name box, **Start** and a **Use the real arm** switch. The box starts with a free name such as `take-01`; click it to type your own. On: records the real arm as you move it by hand, read-only. Off: six sliders move a pretend arm on screen and that is recorded, with the real arm untouched; the orange ball of **Edit servos / move gripper** is there too, so a motion made by dragging the gripper about can be recorded. Either way **Start** begins a count of 3, 2, 1 in the middle of the view, and nothing is saved until it reaches zero; with the real arm the screen already follows the arm during the count. **Cancel** or Esc calls it off. While it records, a red **REC** marker with a running clock shows at the top of the view. **Stop and save**, or Space, ends it: the box then says "Recording stopped. Saved NAME" with its length, and it is saved as `streamer/recordings/NAME.txt` and joins the list. A slider recording first takes the arm on screen back to rest, with the marker reading "Finishing...". A recording made with the sliders starts and ends folded at rest and stays within what the real arm can reach, so it can be played on the real arm |
 | A name under **Recordings** | Each name has its length beside it, in minutes and seconds. Clicking one opens that recording's own page. **Play** plays it on the real arm, with the on-screen arm following; switch **Move the real arm** off and Play moves only the on-screen arm (the switch is locked while something is playing). On screen only, **Speed** (0.25x to 2x) and **Loop** set how it plays and can be changed while it does; a bar shows how far it has got, and clicking or dragging on the bar jumps there; **Pause** holds it and **Resume** carries on. Its name is in a box: click the box, or **Rename**, and type a new one (Enter or **Save name** to keep it, Esc or **Cancel** to put the old one back). **Delete** removes the file, after asking. **< Back** returns to the list. The list shows eight recordings at a time: turn the mouse wheel over it to scroll |
 | **Stop** | Stops a live view or an on-screen playback. The arm stays where it was |
@@ -165,6 +165,7 @@ The arm stays in its last pose when nothing is arriving.
 | `--type TEXT` | Pretend TEXT was typed, then Enter, once the pretend clicks are done. In it `<` is Backspace, `^` is select all, `[` is the left arrow and `{` is Shift with the left arrow. For testing the menu |
 | `--drag X0 Y0 X1 Y1` | Pretend the mouse was pressed at the first point, dragged to the second over about a second, and let go. Can be given several times; comes after the pretend clicks. For testing the gripper's target |
 | `--check-table NAME` | Say whether a recording ever puts the model of the arm into the table, and quit without opening a window. NAME is a recording's name or its file |
+| `--check-self NAME` | The same, for one part of the model of the arm going into another. See "The arm itself" below |
 | `--check-ik N` | Try the inverse kinematics on N random poses, print how close it gets, and quit without opening a window. See "Inverse kinematics" below |
 | `--press KEYS` | Pretend these shortcut keys were pressed, 1.5 seconds apart, once the pretend clicks and drags are done: `r`, `1`, `2`, `3`, `p` and a space as themselves, `P` for Shift-P, `<` for Delete, `!` for Enter, `~` for Esc. For testing the menu |
 | `--do "STEP; STEP; ..."` | Work the menu from a list of steps, for testing: `click-on LABEL`, `slide LABEL F`, `seek F`, `key NAME`, `focus N`, `type TEXT`, `click X Y`, `drag X0 Y0 X1 Y1`, `dragball DX DY`, `scroll N`, `wait SECONDS`, `state FILE`, `shot FILE.png`, `close`, `quit`. `state FILE` writes what the menu shows and holds as `name=value` lines. The simulator exits with 3 if a step could not be done. See "Tests" |
@@ -221,10 +222,10 @@ during the last part; `python tests/run_tests.py --no-menu` skips that part.
 
 | Suite | Command by itself | What it checks |
 | --- | --- | --- |
-| Unit tests | `simulator/build/simulator_tests` | Everything that needs no window, in C++ (`tests/unit_tests.cpp`): the vector and matrix code, the STL and URDF loaders including broken files, forward kinematics against textbook formulas, the inverse kinematics solver and its limits, the joint map, the socket (parsing, lost and unreadable samples), the PNG writer (decoded back, checksums included), the shapes, and starting, stopping and talking to another program |
+| Unit tests | `simulator/build/simulator_tests` | Everything that needs no window, in C++ (`tests/unit_tests.cpp`): the vector and matrix code, the STL and URDF loaders including broken files, forward kinematics against textbook formulas, the inverse kinematics solver and its limits, the distance fields and the check that keeps the arm out of itself, the joint map, the socket (parsing, lost and unreadable samples), the PNG writer (decoded back, checksums included), the shapes, and starting, stopping and talking to another program |
 | Forward kinematics | `python simulator/check_fk.py` | Every link's position against the same chain worked out in NumPy and SciPy |
 | Inverse kinematics | `simulator/build/simulator --check-ik 1000` | Random targets, followed and jumped to; see "Inverse kinematics" |
-| Menu | `python simulator/test_menu.py` | Every feature of the menu, in the real simulator: the main page, views, pictures, the frame log, playing on screen (pause, speed, seek, loop), renaming and the name box's editing keys, deleting, the scrolling list, recording by hand and with the sliders (countdown, REC, stop, cancel), Edit servos / move gripper on screen and on the arm, the table, playing on the arm, closing the window with the motors on, Live arm, what is said when a script fails, the command line's options, and the picture itself |
+| Menu | `python simulator/test_menu.py` | Every feature of the menu, in the real simulator: the main page, views, pictures, the frame log, playing on screen (pause, speed, seek, loop), renaming and the name box's editing keys, deleting, the scrolling list, recording by hand and with the sliders (countdown, REC, stop, cancel), Edit servos / move gripper on screen and on the arm, the table and the arm itself, playing on the arm, closing the window with the motors on, Live arm, what is said when a script fails, the command line's options, and the picture itself |
 | Streamer | `python streamer/test_*.py` | See `streamer/README.md` |
 
 The menu test drives the simulator with `--do`, a list of steps that work the
@@ -269,8 +270,8 @@ step per frame, with the same speed and acceleration limits as before, and a
 step is only taken if it leaves every point above the table, or at least no
 deeper than it was. When a whole step is refused, the joints' moves are tried
 one at a time, so the arm slides along the table instead of stopping dead.
-The solver for the ball works under the same rule. It does not check the arm
-against itself.
+The solver for the ball works under the same rule. So does the check of the
+arm against itself: see "The arm itself" below.
 
 The real arm is not held back in the same way: live view and playback are
 unchanged, and with **Move the real arm** ticked the arm is sent the pose
@@ -287,6 +288,58 @@ puts every pose of a recording through the model and says whether the arm is
 ever in the table, and by how much, without opening a window. A recording
 made by hand can show a fraction of a millimetre, which is the model not
 matching the real arm exactly.
+
+## The arm itself
+
+The arm on screen cannot be moved into itself either: the gripper will not go
+through the base, nor the forearm through the shoulder. This covers the same
+things as the table does and works by the same rule, a step being taken only
+if it leaves the arm clear of itself or at least no deeper in, with the joints
+tried one at a time when a whole step is refused. "The arm is in its own way"
+shows over the view when a slider is stopped by it. For example, open the
+elbow, lift the shoulder, and fold the elbow right back: it stops part of the
+way, with the gripper against the base.
+
+How it works (`src/selfcollision.cpp`): once at startup each link's meshes are
+turned into a distance field, a grid of 1 mm cells that holds how far each
+cell is from the link's surface, negative inside it. The cells the surface
+passes through are marked first. The cells that can be reached from the edge
+of the grid without crossing a marked one are outside, and all the rest are
+inside, so a hollow part such as a servo's case is solid all the way through.
+One sweep along each axis (Felzenszwalb and Huttenlocher's distance transform)
+then fills in the distances. Each link also gets points all over its surface,
+one for every 2 mm cube the surface passes through. To test a pose, each
+link's points are moved into each other link's frame and looked up in its
+field: the lowest value found is how near the two links are, or how far one
+is into the other. The points are kept in bunches 12 mm across, and a whole
+bunch is skipped when its middle is too far from the other link for any point
+in it to matter, which is nearly always. A test takes 10 to 20 microseconds;
+building the fields takes about 40 ms at startup, every link on a thread of
+its own. The fields are good to about a millimetre, so the arm is kept a
+millimetre and a half from itself.
+
+Two things are allowed for:
+
+- **Neighbouring links are not compared.** Two links with a joint between
+  them touch at the joint always, and the joint's limits are what keep the
+  rest of them apart. That leaves 15 pairs of the arm's 7 links.
+- **The model is not the arm exactly.** At rest it shows the gripper about
+  4 mm inside the shoulder, though the real arm does rest in that pose. So
+  the pose the arm starts in, when the sliders appear, is taken as one it can
+  be in: however much two links overlap there, those two are let off that
+  much, and half a millimetre more, for as long as those sliders are up.
+
+The real arm is not held back, just as with the table: live view and playback
+are unchanged, and with **Move the real arm** ticked only the ball's solver
+refuses a pose the model says is inside itself.
+
+```sh
+simulator/build/simulator --check-self NAME
+```
+
+does for the arm and itself what `--check-table` does for the table, and
+names the two links that come nearest. It takes the recording's first pose,
+which is the arm at rest, as one the arm can be in.
 
 ## Inverse kinematics
 
@@ -322,8 +375,8 @@ shape would reach it. When the ball is let go like that, the solver is run
 again from a spread of other starting shapes and the first that reaches is
 used. That is done for the arm on screen only: for the real arm a change of
 shape would be a large move nobody asked for, so the ball just goes back to
-the gripper. The arm is kept out of the table (see "The table" above); nothing
-checks for it hitting itself.
+the gripper. The arm is kept out of the table and out of itself (see "The
+table" and "The arm itself" above).
 
 ```sh
 simulator/build/simulator --check-ik 1000
@@ -361,6 +414,7 @@ in `assets/OpenSans-LICENSE.txt`), made once by `tools/make_font.py`.
 | `src/urdf.cpp` | Reads the URDF: links, their meshes and colours, joints, limits |
 | `src/kinematics.cpp` | Forward kinematics: joint angles in, every link's position out |
 | `src/ik.cpp` | Inverse kinematics: where the gripper should be in, joint angles out |
+| `src/selfcollision.cpp` | Keeps the arm out of itself: a distance field for each link, and how near any two links are in a pose |
 | `src/jointmap.cpp` | Reads `joint_map.txt` |
 | `src/udp.cpp` | Non-blocking UDP receiver for the streamer's datagrams |
 | `src/renderer.cpp` | OpenGL 4.1 shaders and drawing: see "How it is drawn" |

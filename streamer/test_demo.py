@@ -6,7 +6,7 @@
 The demonstration is the one recording that comes with the project, so it has
 to be safe to play on the real arm as it stands: it must start and end at
 rest, stay inside every joint's range and under its speed cap, and keep the
-arm out of the table. It must also be what make_demo.py makes today.
+arm out of the table and out of itself. It must also be what make_demo.py makes today.
 """
 
 import contextlib
@@ -79,6 +79,8 @@ def main() -> int:
         checked = subprocess.run([str(SIMULATOR), "--check-table", str(DEMO)], capture_output=True, text=True)
         check("the model of the arm stays clear of the table in every sample", checked.returncode == 0 and "stays clear of the table" in checked.stdout,
               checked.stdout.strip().split(": ")[-1])
+        checked = subprocess.run([str(SIMULATOR), "--check-self", str(DEMO)], capture_output=True, text=True)
+        check("... and clear of itself", checked.returncode == 0 and "stays clear of itself" in checked.stdout, checked.stdout.strip().split(": ")[-1])
     else:
         print("skip  the table check: the simulator has not been built")
 

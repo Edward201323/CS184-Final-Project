@@ -22,7 +22,7 @@ With --exact the pretend arm goes straight to each pose it is sent, with no
 easing of its own and only a cap a quarter above SLIDER_SPEED, which evens out
 poses that arrive in fits and starts. The simulator uses this: it does the
 easing itself, with the same limits, because it also has to stop the arm at
-the table, and only it knows where the table is. The move back to rest at the
+the table and at its own parts, and only it knows where those are. The move back to rest at the
 end is still made here if the arm is not already there.
 
 With --no-save nothing is written: the sliders just pose the pretend arm,

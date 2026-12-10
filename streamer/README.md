@@ -30,7 +30,7 @@ except `demo.txt`, a made-up demonstration that comes with the project. In
 about 45 seconds the arm unfolds, waves, sweeps from far left to far right at
 arm's length, picks something up on one side of the platform and puts it down
 on the other, draws a loop in the air and folds away. It starts and ends at
-rest, stays inside the calibrated range and clear of the table, and no joint
+rest, stays inside the calibrated range and clear of the table and of itself, and no joint
 goes faster than 110 degrees a second (the shoulder and elbow no faster than
 55). `python streamer/make_demo.py` writes it again from the list of poses at
 the top of that script.
@@ -45,7 +45,7 @@ calibrated range (`SLIDER_SPEED` and `SLIDER_ACCEL` in the script). It starts
 folded at rest and a move back to rest is added when you stop, so the result plays on the real arm like any
 other. The simulator runs it with `--exact` and makes those gentle moves
 itself, a step each frame, because it also keeps the pretend arm out of the
-table and only it knows where the table is; the script then goes straight to
+table and out of itself, and only it knows where those are; the script then goes straight to
 each pose it is sent, and saves that. A `#` line in the file's header says it was made this way.
 `python streamer/test_record_sliders.py` checks it.
 
@@ -227,4 +227,4 @@ runs as fast as the code can loop.
 | `python streamer/test_record_sliders.py` | The pretend arm's speed and acceleration limits, its range, the return to rest, `--no-save` and `--exact` |
 | `python streamer/test_play_on_arm.py` | `play_on_arm.py`, sixteen cases: a whole recording, Ctrl-C once and twice, the straight way home after Ctrl-C and what happens when it is shut, a blocked joint, servos that go silent or restart, an arm not at rest, a dead socket, the reports to the menu |
 | `python streamer/test_drive_arm.py` | `drive_arm.py`, seventeen cases of the same kind, with the simulator going away and a sagging supply |
-| `python streamer/test_demo.py` | The demonstration recording: starts and ends at rest, inside every joint's range and speed cap, clear of the table, and exactly what `make_demo.py` makes |
+| `python streamer/test_demo.py` | The demonstration recording: starts and ends at rest, inside every joint's range and speed cap, clear of the table and of itself, and exactly what `make_demo.py` makes |

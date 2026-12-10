@@ -41,6 +41,10 @@ read back from the servos, not where it was told to go.
 - **Table limit.** The on-screen arm cannot be pushed through its platform. It
   tests about 160 outermost mesh points per link against the table and slides
   along it instead of stopping dead.
+- **Self-collision limit.** Nor can it be pushed through itself. Each link is
+  turned into a 1 mm grid of distances once at startup, and points on every
+  other link are looked up in it, so the gripper folded towards the base stops
+  against it.
 - **Driving the real arm.** The sliders and the ball can move the physical arm,
   capped at 40 degrees a second. It folds back to rest before the motors switch
   off, including when the window is closed or a joint cannot follow, and the

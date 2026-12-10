@@ -31,6 +31,7 @@ add_executable(simulator
   src/png.cpp
   src/process.cpp
   src/renderer.cpp
+  src/selfcollision.cpp
   src/shapes.cpp
   src/stl.cpp
   src/udp.cpp
@@ -65,6 +66,7 @@ add_executable(simulator_tests
   src/kinematics.cpp
   src/png.cpp
   src/process.cpp
+  src/selfcollision.cpp
   src/shapes.cpp
   src/stl.cpp
   src/udp.cpp
